@@ -65,3 +65,27 @@ After the user unlocked the Mac, the final debug app was quit and relaunched suc
 The initial outcome is one exact count-expression feature with log1p CP10K normalization. Identifier aliases, cross-species conversion, partial feature intersections, multivariate models, confidence intervals and independently reviewed positive public-study pairs remain future work. Identical identifier sets are necessary for this conservative protocol but do not establish comparable assays; measurement review is a separate human attestation. The successful-score path has synthetic software fixtures only.
 
 Original matrices, raw donor and cell vectors stay in the worker. Feature lists, annotation tables and QC selection arrays still occupy Python memory; this increment does not impose a global process memory cap or package the Python runtime for clean-machine installation.
+
+## Two independent public distributions — 2026-12-01
+
+The second input is the 20,000-cell Heart Cell Atlas H5AD distributed by scvi-tools. The checks use the downloaded file before optional cell-type filtering. These inputs exercise cross-study abstention because both contain `ISG15` but have different feature sets. [Heart Cell Atlas publication](https://pubmed.ncbi.nlm.nih.gov/32971526/) · [Kang publication](https://pubmed.ncbi.nlm.nih.gov/29227470/) · [Files, checksums and reproduction steps](QUICKSTART.md#two-study-donor-evaluation)
+
+| Input | Default QC retained | Donor column | Retained donors | Features in X |
+| --- | ---: | --- | ---: | ---: |
+| Kang 2018 | 24,562 / 24,673 | `replicate` | 8 | 15,706 |
+| Heart Cell Atlas 20k | 20,000 / 20,000 | `donor` | 14 | 26,662 |
+
+With the staged Apple-silicon Python 3.12.16 worker, both public Rust integrations passed. An independent AnnData calculation matched the complete default QC masks, all 22 donor cell counts, and each donor's ISG15 mean within absolute tolerance `1e-10`. M0 saved `feature_space_mismatch`, `measurement_unreviewed` and `insufficient_donors` among its reasons, with null prediction and MAE. The last reason refers to reviewed train/test identities. After package restore, SQLite reopen and SHA-256 reconnection of both original files, reinspection reproduced the same worker result and the fresh baseline saved the same reasons. Both original digests matched.
+
+Heart uses AnnData dataframe 0.1 object references from integer code arrays to their category dictionaries. QC saves the published donor labels, and exports rebind the dictionaries in the destination H5AD. With a minimum of 600 detected genes, the Heart export contained 16,229 cells from 14 donors. Original observation values, feature annotations, selected expression values and the source file digest matched. Historical archives containing integer codes in place of these donor labels require a fresh QC run for inspection or retained-cell export. The original QC archive is preserved.
+
+The Python worker reports successful QC as `ready`. Rust translates this to the portable cohort status `complete` during capture and archive verification. Kang's partial QC is retained separately. A disconnected source contributes its own integrity error. A feature-space or matrix mismatch requires an observed difference between inputs.
+
+The preflight retains its 15-second integrity deadline. On this development Mac under variable load, a standalone sequential SHA-256 read of the two originals took 4.92 s and 8.32 s with the debug hash dependency. Optimizing that dependency in the development profile yielded 0.30 s and 0.48 s with identical digests. These timings describe that pair of runs.
+
+Run the optional retained-export comparison from the repository root after setting the Heart path in the recipe.
+
+```sh
+PYTHONPATH=python:python/tests .venv/bin/python -m unittest \
+  test_stream_export.StreamExportTests.test_public_heart_dataframe_references_and_retained_export
+```

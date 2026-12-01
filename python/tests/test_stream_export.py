@@ -1,5 +1,6 @@
 """Streamed matrix correctness and explicit numeric block bounds; synthetic QA only."""
 import tempfile
+import os
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -17,6 +18,64 @@ from causalmed_worker.stream_export import stream_retained_h5ad
 
 @unittest.skipIf(ad is None, 'Install python/requirements.txt for H5AD tests')
 class StreamExportTests(unittest.TestCase):
+    @unittest.skipUnless(os.getenv('CAUSALMED_TEST_HEART_H5AD'), 'Set the public Heart Cell Atlas 20k path')
+    def test_public_heart_dataframe_references_and_retained_export(self):
+        source = Path(os.environ['CAUSALMED_TEST_HEART_H5AD'])
+        sha = '4a54acfa72faf108473f8c2705894eea2194b45a2b5e21b7630bdd32eaf1e808'
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            directory, output = folder / 'qc', folder / 'kept.h5ad'
+            report = inspect(source, options={'minGenes': 600, 'donorColumn': 'donor'},
+                             expected_sha=sha, artifact_dir=directory)
+            export_selection(source, directory, output, report['selection'], 'export_h5ad')
+            original, actual = ad.read_h5ad(source), ad.read_h5ad(output)
+            with np.load(directory / 'cells.npz', allow_pickle=False) as saved:
+                np.testing.assert_array_equal(saved['donor_id'], original.obs['donor'].astype(str))
+                expected = original[saved['retained']]
+            self.assertEqual(actual.shape, (16229, 26662))
+            self.assertEqual(actual.obs['donor'].nunique(), 14)
+            pd.testing.assert_frame_equal(expected.obs, actual.obs[expected.obs.columns], check_categorical=False)
+            pd.testing.assert_frame_equal(expected.var, actual.var)
+            self.assertEqual((expected.X != actual.X).nnz, 0)
+            self.assertEqual(file_digest(source), sha)
+
+    def test_dataframe_01_referenced_donors_survive_selection_and_export(self):
+        import h5py
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            path = root / 'referenced.h5ad'
+            frame = pd.DataFrame({'donor': pd.Categorical(['D2', 'D1', 'D2', None], ordered=True)},
+                                 index=['c1', 'c2', 'c3', 'c4'])
+            data = ad.AnnData(np.array([[1, 2], [0, 0], [1, 3], [2, 0]]), obs=frame,
+                              var=pd.DataFrame(index=['G', 'MT-X']))
+            data.write_h5ad(path)
+            with h5py.File(path, 'r+') as f:
+                obs = f['obs']
+                obs.attrs['encoding-version'] = '0.1.0'
+                labels = obs.create_group('__categories')
+                obs.move('donor/categories', '__categories/donor')
+                obs.move('donor/codes', 'original_codes')
+                del obs['donor']
+                obs.move('original_codes', 'donor')
+                labels['donor'].attrs['ordered'] = True
+                obs['donor'].attrs['categories'] = labels['donor'].ref
+            directory = root / 'qc'
+            report = inspect(path, options={'donorColumn': 'donor', 'minGenes': 1,
+                                           'maxMitoPct': None}, artifact_dir=directory)
+            expected = report['selection']
+            manifest, arrays = load_selection(directory, expected)
+            np.testing.assert_array_equal(arrays['donor_id'], ['D2', 'D1', 'D2', ''])
+            self.assertEqual(report['qc']['donor']['missingRetained'], 1)
+            output = root / 'retained.h5ad'
+            export_selection(path, directory, output, expected, 'export_h5ad')
+            result = ad.read_h5ad(output)
+            pd.testing.assert_series_equal(result.obs['donor'], frame.iloc[[0, 2, 3]]['donor'])
+            with h5py.File(output) as f:
+                self.assertEqual(f[f['obs/donor'].attrs['categories']], f['obs/__categories/donor'])
+            arrays['donor_id'] = np.array(['1', '0', '1', '-1'])
+            with self.assertRaisesRegex(ValueError, 'selection_changed'):
+                stream_retained_h5ad(path, root / 'stale.h5ad', manifest, arrays, expected, lambda *_: None)
+
     def test_compound_reference_fields_preserve_hdf5_copy_tokens(self):
         import h5py
         from causalmed_worker.stream_export import H5adStreamCopy
@@ -365,7 +424,8 @@ class StreamExportTests(unittest.TestCase):
                 obs = pd.DataFrame({'donor': pd.Categorical(['A','B','C'] * 26 + ['A']),
                                     'nullable': pd.array([None, 3, 5] * 26 + [3], dtype='Int64'),
                                     'flag': pd.array([True, None, False] * 26 + [None], dtype='boolean')}, index=[f'c{i}' for i in range(79)])
-                data = ad.AnnData(x, obs=obs, var=pd.DataFrame(index=[f'g{i}' for i in range(503)]))
+                var = pd.DataFrame({'length': np.arange(503, dtype=np.int32)}, index=[f'g{i}' for i in range(503)])
+                data = ad.AnnData(x, obs=obs, var=var)
                 data.layers['dense'] = matrix.astype(np.float64) * -0.25
                 data.layers['sparse'] = sparse.csc_matrix(matrix)
                 data.obsm['dense'] = np.arange(79 * 17).reshape(79, 17)
@@ -395,10 +455,105 @@ class StreamExportTests(unittest.TestCase):
                 pd.testing.assert_series_equal(actual.obs['nullable'],expected.obs['nullable'])
                 pd.testing.assert_series_equal(actual.obs['flag'],expected.obs['flag'])
                 np.testing.assert_array_equal(actual.raw.X.toarray(),expected.raw.X.toarray())
+                pd.testing.assert_frame_equal(actual.var, expected.var)
                 np.testing.assert_array_equal(actual.varm['fixed'],data.varm['fixed'])
                 np.testing.assert_array_equal(actual.varp['fixed'].toarray(),data.varp['fixed'].toarray())
                 np.testing.assert_array_equal(actual.uns['record']['values'],data.uns['record']['values'])
                 self.assertEqual(file_digest(source),sha)
+
+    def test_small_sparse_axis_lookup_preserves_unsorted_and_duplicate_entries(self):
+        import h5py
+        from causalmed_worker.stream_export import H5adStreamCopy
+
+        with tempfile.TemporaryDirectory() as directory:
+            with h5py.File(Path(directory) / 'sparse.h5', 'w') as handle:
+                source = handle.create_group('source')
+                source.attrs['encoding-type'] = 'csc_matrix'
+                source.attrs['shape'] = (20, 2)
+                source['data'] = np.arange(7, dtype=np.float32)
+                source['indices'] = np.array([9, 2, 9, 5, 2, 0, 9], dtype=np.int32)
+                source['indptr'] = np.array([0, 4, 7], dtype=np.int32)
+                rows = np.array([2, 9], dtype=np.int32)
+                for budget in (1024, 8192):
+                    name = str(budget)
+                    H5adStreamCopy(budget).sparse(source, handle, name, rows, None, lambda _: None)
+                    actual = handle[name]
+                    np.testing.assert_array_equal(actual['data'][:], [0, 1, 2, 4, 6])
+                    np.testing.assert_array_equal(actual['indices'][:], [1, 0, 1, 0, 1])
+                    np.testing.assert_array_equal(actual['indptr'][:], [0, 3, 5])
+
+    def test_sparse_exclusion_lookup_preserves_order_and_duplicate_entries(self):
+        import h5py
+        from causalmed_worker.stream_export import H5adStreamCopy
+
+        with tempfile.TemporaryDirectory() as directory:
+            with h5py.File(Path(directory) / 'sparse.h5', 'w') as handle:
+                source = handle.create_group('source')
+                source.attrs['encoding-type'] = 'csc_matrix'
+                source.attrs['shape'] = (1000, 2)
+                source['data'] = np.arange(9, dtype=np.float32)
+                source['indices'] = np.array([999, 0, 998, 32, 998, 31, 33, 1, 7], dtype=np.int32)
+                source['indptr'] = np.array([0, 5, 9], dtype=np.int32)
+                rows = np.delete(np.arange(1000, dtype=np.int32), [0, 32, 999])
+                copier = H5adStreamCopy(4096)
+                with patch.object(copier, 'excluded_sparse_indices', wraps=copier.excluded_sparse_indices) as build:
+                    copier.sparse(source, handle, 'output', rows, None, lambda _: None)
+                    build.assert_called_once()
+                actual = handle['output']
+                np.testing.assert_array_equal(actual['data'][:], [2, 4, 5, 6, 7, 8])
+                np.testing.assert_array_equal(actual['indices'][:], [996, 996, 30, 31, 0, 6])
+                np.testing.assert_array_equal(actual['indptr'][:], [0, 2, 6])
+
+    def test_sparse_membership_filter_checks_wrapped_collisions_exactly(self):
+        import h5py
+        from causalmed_worker.stream_export import H5adStreamCopy
+
+        with tempfile.TemporaryDirectory() as directory:
+            with h5py.File(Path(directory) / 'sparse.h5', 'w') as handle:
+                source = handle.create_group('source')
+                source.attrs['encoding-type'] = 'csc_matrix'
+                source.attrs['shape'] = (5000, 2)
+                source['data'] = np.arange(8, dtype=np.int32)
+                source['indices'] = np.array([2050, 2, 4100, 2, 4, 0, 5000, -1], dtype=np.int32)
+                source['indptr'] = np.array([0, 4, 8], dtype=np.int32)
+                rows = np.array([2, 4], dtype=np.int32)
+                for budget in (4096, 128 * 1024):
+                    copier = H5adStreamCopy(budget)
+                    with (
+                        patch.object(copier, 'sparse_hash_index', return_value=None),
+                        patch.object(copier, 'sparse_membership_filter', wraps=copier.sparse_membership_filter) as build,
+                    ):
+                        copier.sparse(source, handle, str(budget), rows, None, lambda _: None)
+                        build.assert_called_once()
+                    actual = handle[str(budget)]
+                    np.testing.assert_array_equal(actual['data'][:], [1, 3, 4])
+                    np.testing.assert_array_equal(actual['indices'][:], [0, 0, 1])
+                    np.testing.assert_array_equal(actual['indptr'][:], [0, 2, 3])
+
+    def test_sparse_hash_lookup_checks_collisions_and_keeps_sparse_order(self):
+        import h5py
+        from causalmed_worker.stream_export import H5adStreamCopy
+
+        with tempfile.TemporaryDirectory() as directory:
+            with h5py.File(Path(directory) / 'sparse.h5', 'w') as handle:
+                source = handle.create_group('source')
+                source.attrs['encoding-type'] = 'csc_matrix'
+                source.attrs['shape'] = (5000, 2)
+                source['data'] = np.arange(8, dtype=np.int32)
+                source['indices'] = np.array([16, 257, 1, 16, 2, 18, 0, -1], dtype=np.int32)
+                source['indptr'] = np.array([0, 4, 8], dtype=np.int32)
+                rows = np.array([1, 2, 16], dtype=np.int32)
+                copier = H5adStreamCopy(4096)
+                table = copier.sparse_hash_index(rows, 5000)
+                self.assertLess(table[1], -1)
+                self.assertEqual(table[2], 1)
+                with patch.object(np, 'searchsorted', wraps=np.searchsorted) as search:
+                    copier.sparse(source, handle, 'output', rows, None, lambda _: None)
+                np.testing.assert_array_equal(search.call_args.args[1], [16, 257, 1, 16])
+                actual = handle['output']
+                np.testing.assert_array_equal(actual['data'][:], [0, 2, 3, 4])
+                np.testing.assert_array_equal(actual['indices'][:], [2, 0, 2, 1])
+                np.testing.assert_array_equal(actual['indptr'][:], [0, 3, 4])
 
     def test_single_large_sparse_row_is_split_and_export_never_uses_to_memory(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -479,11 +634,223 @@ class StreamExportTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError,'unsupported_export_encoding'):
                         stream_retained_h5ad(root/'source.h5ad',root/'out.h5ad',manifest,arrays,report['selection'],lambda *a:None,1024)
                     self.assertEqual(file_digest(root/'source.h5ad'),before)
-            with h5py.File(root/'source.h5ad','r+') as source:
-                source['obs/label/codes'][0] = 0
-                source['obs/label/categories'][1] = 'A'
-            with self.assertRaisesRegex(ValueError,'unsupported_export_encoding'):
-                stream_retained_h5ad(root/'source.h5ad',root/'out.h5ad',manifest,arrays,report['selection'],lambda *a:None,1024)
+            for label in ('A', '長' * 256, '長' * 24000):
+                with self.subTest(label_bytes=len(label.encode('utf-8'))):
+                    with h5py.File(root/'source.h5ad','r+') as source:
+                        source['obs/label/codes'][0] = 0
+                        source['obs/label/categories'][:] = [label, label]
+                    with self.assertRaisesRegex(ValueError,'unsupported_export_encoding'):
+                        stream_retained_h5ad(root/'source.h5ad',root/'out.h5ad',manifest,arrays,report['selection'],lambda *a:None,1024)
+
+    def test_numeric_and_nullable_dictionaries_validate_during_copy(self):
+        import h5py
+        from causalmed_worker.stream_export import H5adStreamCopy
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with h5py.File(root / 'source.h5', 'w') as source, h5py.File(root / 'output.h5', 'w') as output:
+                category = source.create_group('category')
+                category.attrs['encoding-type'] = 'categorical'
+                category['codes'] = np.array([0, -1, 1], dtype=np.int8)
+                labels = category.create_group('categories')
+                labels.attrs['encoding-type'] = 'nullable-integer'
+                labels['values'] = np.array([2**63 + 3, 7], dtype=np.uint64)
+                labels['mask'] = np.zeros(2, dtype=bool)
+                copier = H5adStreamCopy(1024)
+                rows = np.arange(3)
+                copier.copy(category, output, 'valid', rows, numeric_metadata=True)
+                for key in ('values', 'mask'):
+                    np.testing.assert_array_equal(output['valid/categories'][key][:], labels[key][:])
+                np.testing.assert_array_equal(output['valid/codes'][:], category['codes'][:])
+
+                labels['mask'][1] = True
+                with self.assertRaisesRegex(ValueError, 'unsupported_export_encoding'):
+                    copier.copy(category, output, 'masked', rows)
+                del category['categories']
+                category['categories'] = [0.0, -0.0]
+                with self.assertRaisesRegex(ValueError, 'unsupported_export_encoding'):
+                    copier.copy(category, output, 'duplicate', rows)
+                category['categories'][1] = np.nan
+                with self.assertRaisesRegex(ValueError, 'unsupported_export_encoding'):
+                    copier.copy(category, output, 'nan', rows)
+
+    def test_fixed_string_dictionary_copy_preserves_storage_and_checks_labels(self):
+        import h5py
+        from causalmed_worker.stream_export import H5adStreamCopy
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with h5py.File(root / 'source.h5', 'w') as source, h5py.File(root / 'out.h5', 'w') as out:
+                category = source.create_group('category')
+                category.attrs['encoding-type'] = 'categorical'
+                category['codes'] = np.array([1, -1, 0], dtype=np.int8)
+                labels = category.create_group('categories')
+                labels.attrs['encoding-type'] = 'nullable-string-array'
+                values = labels.create_dataset('values', data=np.array([b'alpha', b'beta '], dtype='S300'))
+                mask = labels.create_dataset('mask', data=np.array([0.0, -0.0], dtype=np.float64))
+                labels.attrs['provenance'] = 'fixture'
+                meta = labels.create_group('aaa_metadata')
+                meta['values_alias'] = values
+                meta['mask_alias'] = mask
+                meta['parent'] = labels
+                labels.move('values', 'payload')
+                labels['values'] = h5py.SoftLink('payload')
+                labels['external'] = h5py.ExternalLink('missing.h5', '/labels')
+                copier = H5adStreamCopy(1024)
+                rows = np.arange(3)
+                with patch.object(copier, 'read', wraps=copier.read) as read:
+                    copier.copy(category, out, 'valid', rows)
+                for call in read.call_args_list:
+                    self.assertNotIn(call.args[0].id, (values.id, mask.id))
+                for key in ('values', 'mask'):
+                    actual = out['valid/categories'][key]
+                    self.assertEqual(actual.dtype, labels[key].dtype)
+                    np.testing.assert_array_equal(actual[:], labels[key][:])
+
+                result = out['valid/categories']
+                np.testing.assert_array_equal(np.signbit(result['mask'][:]), [False, True])
+                self.assertEqual(list(result), list(labels))
+                self.assertEqual(result.attrs['provenance'], 'fixture')
+                self.assertEqual(result['aaa_metadata/values_alias'].id, result['payload'].id)
+                self.assertEqual(result['aaa_metadata/mask_alias'].id, result['mask'].id)
+                self.assertEqual(result['aaa_metadata/parent'].id, result.id)
+                self.assertEqual(result.get('values', getlink=True).path, 'payload')
+                self.assertEqual(result.get('external', getlink=True).filename, 'missing.h5')
+
+                mask[1] = 1
+                with self.assertRaisesRegex(ValueError, 'unsupported_export_encoding'):
+                    copier.copy(category, out, 'missing', rows)
+                mask[1] = np.nan
+                with self.assertRaisesRegex(ValueError, 'unsupported_export_encoding'):
+                    copier.copy(category, out, 'invalid_mask', rows)
+                mask[1] = 0
+                for name, invalid in (('duplicate', b'alpha'), ('encoding', b'\xff')):
+                    with self.subTest(name=name):
+                        values[1] = invalid
+                        with self.assertRaisesRegex(ValueError, 'unsupported_export_encoding'):
+                            copier.copy(category, out, name, rows)
+
+    def test_same_file_linked_dictionaries_share_validation_only_for_matching_masks(self):
+        import h5py
+        from causalmed_worker.backed import CategoryDictionary
+        from causalmed_worker.stream_export import H5adStreamCopy
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with h5py.File(root / 'source.h5', 'w') as source:
+                source['labels'] = np.array([b'a', b'b'], dtype='S4')
+                source['valid_mask'] = [False, False]
+                source['invalid_mask'] = [True, False]
+                for name, mask in (('left', 'valid_mask'), ('right', 'valid_mask'), ('bad', 'invalid_mask')):
+                    column = source.create_group(name)
+                    column.attrs['encoding-type'] = 'categorical'
+                    column['codes'] = np.array([0, -1, 1], dtype=np.int8)
+                    dictionary = column.create_group('categories')
+                    dictionary.attrs['encoding-type'] = 'nullable-string-array'
+                    dictionary['values'] = h5py.SoftLink('/labels')
+                    dictionary['mask'] = h5py.SoftLink('/' + mask)
+
+            with h5py.File(root / 'source.h5') as source, h5py.File(root / 'out.h5', 'w') as out:
+                copier = H5adStreamCopy(1024)
+                rows = np.arange(3)
+                original = CategoryDictionary.validate_fixed_blocks
+                with patch.object(CategoryDictionary, 'validate_fixed_blocks', autospec=True,
+                                  side_effect=original) as validate:
+                    copier.copy(source['left'], out, 'left', rows)
+                    copier.copy(source['right'], out, 'right', rows)
+                    self.assertEqual(validate.call_count, 1)
+                    with self.assertRaisesRegex(ValueError, 'unsupported_export_encoding'):
+                        copier.copy(source['bad'], out, 'bad', rows)
+                    self.assertEqual(validate.call_count, 2)
+                for name in ('left', 'right'):
+                    dictionary = out[name]['categories']
+                    self.assertEqual(dictionary.get('values', getlink=True).path, '/labels')
+                    self.assertEqual(dictionary.get('mask', getlink=True).path, '/valid_mask')
+
+    def test_dictionary_validation_populates_unfiltered_metadata_link_target(self):
+        import h5py
+        from causalmed_worker.stream_export import H5adStreamCopy
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with h5py.File(root / 'source.h5', 'w') as source:
+                metadata = source.create_group('uns')
+                values = metadata.create_dataset('labels', data=np.array([b'alpha', b'beta'], dtype='S16'))
+                values.attrs['marker'] = 'preserved'
+                metadata['mask'] = np.array([0.0, -0.0])
+                obs = source.create_group('obs')
+                obs.attrs['encoding-type'] = 'dataframe'
+                for name in ('first', 'second'):
+                    column = obs.create_group(name)
+                    column.attrs['encoding-type'] = 'categorical'
+                    column['codes'] = np.array([0, -1, 1], dtype=np.int8)
+                    dictionary = column.create_group('categories')
+                    dictionary.attrs['encoding-type'] = 'nullable-string-array'
+                    dictionary['values'] = h5py.SoftLink('/uns/labels')
+                    dictionary['mask'] = h5py.SoftLink('/uns/mask')
+
+            with h5py.File(root / 'source.h5') as source, h5py.File(root / 'out.h5', 'w') as out:
+                copier = H5adStreamCopy(1024)
+                copier.plan_linked_copies(source)
+                with patch.object(copier, 'read', wraps=copier.read) as read:
+                    copier.copy_object(source['uns'], out, 'uns')
+                    self.assertEqual(len(copier.pending_linked_copies), 2)
+                    copier.copy(source['obs'], out, 'obs', np.arange(3))
+                    self.assertFalse(copier.pending_linked_copies)
+                    copier.finish_linked_copies(source, out)
+                    for call in read.call_args_list:
+                        self.assertNotIn(call.args[0].name, ('/uns/labels', '/uns/mask'))
+                np.testing.assert_array_equal(out['uns/labels'][:], source['uns/labels'][:])
+                np.testing.assert_array_equal(np.signbit(out['uns/mask'][:]), [False, True])
+                self.assertEqual(out['uns/labels'].attrs['marker'], 'preserved')
+                for name in ('first', 'second'):
+                    dictionary = out['obs'][name]['categories']
+                    self.assertEqual(dictionary.get('values', getlink=True).path, '/uns/labels')
+                    self.assertEqual(dictionary['values'].id, out['uns/labels'].id)
+
+    def test_linked_vlen_dictionary_reuses_bounded_validation_buffers(self):
+        import h5py
+        from causalmed_worker.stream_export import H5adStreamCopy
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source_path = root / 'source.h5'
+            labels = ['長' * 24000, 'short']
+            with h5py.File(source_path, 'w') as source:
+                metadata = source.create_group('uns')
+                values = metadata.create_dataset('labels', data=labels, dtype=h5py.string_dtype())
+                values.attrs['marker'] = 'preserved'
+                metadata['mask'] = [False, False]
+                obs = source.create_group('obs')
+                obs.attrs['encoding-type'] = 'dataframe'
+                column = obs.create_group('column')
+                column.attrs['encoding-type'] = 'categorical'
+                column['codes'] = np.array([0, -1, 1], dtype=np.int8)
+                dictionary = column.create_group('categories')
+                dictionary.attrs['encoding-type'] = 'nullable-string-array'
+                dictionary['values'] = h5py.SoftLink('/uns/labels')
+                dictionary['mask'] = h5py.SoftLink('/uns/mask')
+
+            with h5py.File(source_path) as source, h5py.File(root / 'out.h5', 'w') as out:
+                copier = H5adStreamCopy(1024)
+                copier.plan_linked_copies(source)
+                with patch.object(copier, 'read', wraps=copier.read) as read:
+                    copier.copy_object(source['uns'], out, 'uns')
+                    copier.copy(source['obs'], out, 'obs', np.arange(3))
+                    self.assertFalse(copier.pending_linked_copies)
+                    for call in read.call_args_list:
+                        self.assertNotIn(call.args[0].name, ('/uns/labels', '/uns/mask'))
+                np.testing.assert_array_equal(out['uns/labels'].asstr()[:], labels)
+                self.assertEqual(out['uns/labels'].attrs['marker'], 'preserved')
+                self.assertEqual(out['obs/column/categories'].get('values', getlink=True).path, '/uns/labels')
+
+            with h5py.File(source_path) as source, h5py.File(root / 'rejected.h5', 'w') as out:
+                copier = H5adStreamCopy(1024)
+                copier.plan_linked_copies(source)
+                copier.copy_object(source['uns'], out, 'uns')
+                with patch('causalmed_worker.vlen_io.VLEN_BYTE_LIMIT', 4096):
+                    with self.assertRaisesRegex(ValueError, 'vlen_budget_exceeded'):
+                        copier.copy(source['obs'], out, 'obs', np.arange(3))
 
     def test_generated_columns_are_selected_and_written_within_budget(self):
         import h5py

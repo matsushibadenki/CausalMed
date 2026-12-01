@@ -4,7 +4,11 @@ import json
 from pathlib import Path
 
 if 'open_research_h5ad' not in globals():
-    from causalmed_worker.backed import open_research_h5ad, iter_frame_index, iter_annotation_column, index_matches
+    from causalmed_worker.backed import open_research_h5ad, iter_frame_index, iter_annotation_column, index_matches, check_referenced_donor_ids
+
+
+if 'expression_matrix' not in globals():
+    from causalmed_worker.qc import expression_matrix
 
 
 def match_feature_space(frame, column, target, row):
@@ -90,15 +94,13 @@ def inspect_outcome(context, context_sha, jobs, progress=lambda p, s: None):
             data = open_research_h5ad(path)
             if not index_matches(data.obs, arrays['cell_id']):
                 raise ValueError('selection_changed')
+            check_referenced_donor_ids(data.obs, manifest['qc']['options']['donorColumn'], arrays['donor_id'])
             key = manifest['qc']['options']['matrix']
             row['matrix'] = key
-            # Read HDF5 matrices directly, including layers; AnnData backed layers may materialize.
-            from anndata.io import sparse_dataset
-            import h5py
-            handle = data.file._file
-            node = handle['raw/X'] if key == 'raw' else handle['layers'][key[6:]] if key.startswith('layer:') else handle['X']
-            matrix = sparse_dataset(node) if isinstance(node, h5py.Group) else node
-            var = data.raw.var if key == 'raw' else data.var
+            try:
+                matrix, var = expression_matrix(data, key)
+            except ValueError:
+                raise ValueError('matrix_unavailable') from None
             column = context['spec']['featureColumn']
             feature_position = match_feature_space(var, column, context['spec']['featureId'], row)
             kept = np.asarray(arrays['retained'], dtype=bool)

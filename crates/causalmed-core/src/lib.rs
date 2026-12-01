@@ -1,4 +1,5 @@
 pub mod benchmark;
+pub mod cell_types;
 pub mod cohorts;
 pub mod datasets;
 pub mod definitions;
@@ -130,6 +131,7 @@ impl ResearchStore {
         }
         datasets::validate_registry(&document.datasets)?;
         cohorts::validate_cohorts(&document)?;
+        cell_types::validate(&document.cell_type_reviews)?;
         definitions::validate(&document)?;
         evaluation::validate(&document)?;
         Ok(document)
@@ -162,6 +164,7 @@ impl ResearchStore {
         }
         datasets::validate_registry(&document.datasets)?;
         cohorts::validate_cohorts(&document)?;
+        cell_types::validate(&document.cell_type_reviews)?;
         definitions::validate(&document)?;
         evaluation::validate(&document)?;
         let mut store = Self {
@@ -193,6 +196,7 @@ impl ResearchStore {
         }
         datasets::validate_registry(&document.datasets)?;
         cohorts::validate_cohorts(&document)?;
+        cell_types::validate(&document.cell_type_reviews)?;
         definitions::validate(&document)?;
         evaluation::validate(&document)?;
         let mut empty = Document::default();

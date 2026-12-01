@@ -373,6 +373,7 @@ pub fn validate(folder: &Path) -> Result<Document, String> {
     let worker = Worker::new(folder);
     let ids = archive_ids(folder)?;
     crate::cohorts::validate_archives(&doc, &worker)?;
+    crate::cell_types::validate_archives(&doc, &worker)?;
     let states = history_states(folder, &ids)?;
     if let Ok(entries) = fs::read_dir(folder.join("qc-runs")) {
         for entry in entries {

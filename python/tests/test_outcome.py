@@ -47,6 +47,43 @@ class OutcomeTests(unittest.TestCase):
             Path(jobs[0]['path']).write_bytes(b'changed')
             self.assertEqual(inspect_outcome(ctx,'a'*64,jobs)['inputs'][0]['issues'],['file_changed'])
 
+    def test_saved_qc_matrix_is_used_for_layers_and_both_raw_layouts(self):
+        import h5py
+        for layout in ('layer:counts', 'raw', 'raw-dot'):
+            with self.subTest(layout=layout), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                _, ctx, _ = self.fixture(root)
+                path = root / 'test.h5ad'
+                data = ad.read_h5ad(path)
+                counts = sparse.csr_matrix([[2, 2], [1, 3], [4, 4], [0, 2]])
+                if layout.startswith('layer:'):
+                    data.layers['counts'] = counts
+                    key = layout
+                else:
+                    data.raw = ad.AnnData(counts, obs=data.obs, var=pd.DataFrame(index=['RAW-G', 'MT-R']))
+                    ctx['spec']['featureId'] = 'RAW-G'
+                    key = 'raw'
+                data.write_h5ad(path)
+                if layout == 'raw-dot':
+                    with h5py.File(path, 'r+') as handle:
+                        handle.move('raw/X', 'raw.X')
+                        handle.move('raw/var', 'raw.var')
+                        del handle['raw']
+                directory = root / 'selected'
+                options = {'matrix': key, 'donorColumn': 'donor', 'minGenes': 0, 'maxMitoPct': None}
+                report = inspect(path, options=options, artifact_dir=directory)
+                selection = report['selection']
+                source = ctx['inputs'][0]
+                source['sourceSha256'] = report['sha256']
+                source['cohort']['observation'].update(qcId=selection['id'], manifestSha256=selection['manifestSha256'])
+                job = dict(path=path, selectionDir=directory, selection=selection)
+                row = inspect_outcome(ctx, 'a' * 64, [job])['inputs'][0]
+                self.assertEqual(row['issues'], [])
+                self.assertEqual(row['matrix'], key)
+                values = np.log1p(np.array([0.5, 0.25, 0.5, 0]) * 10000)
+                np.testing.assert_allclose([d['mean'] for d in row['donors']],
+                                           [values[:2].mean(), values[2:].mean()])
+
     def test_unavailable_source_is_bounded_abstention(self):
         with tempfile.TemporaryDirectory() as tmp:
             _,ctx,_=self.fixture(Path(tmp))

@@ -1,4 +1,5 @@
 mod browse;
+mod cell_types;
 mod cohorts;
 mod datasets;
 mod definitions;
@@ -1198,6 +1199,7 @@ pub fn run() {
             get_qc_history,
             select_qc_history,
             compare_qc_history,
+            cell_types::save_cell_type_review,
             analyze_h5ad,
             export_h5ad_selection,
             cancel_h5ad,

@@ -12,3 +12,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 
+# Development builds also verify full research files within the preflight deadline.
+[profile.dev.package.sha2]
+opt-level = 3
+

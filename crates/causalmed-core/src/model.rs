@@ -134,6 +134,8 @@ pub struct Document {
     pub hypotheses: Vec<Hypothesis>,
     pub benchmarks: Vec<crate::benchmark::BenchmarkReport>,
     pub activity: Vec<Activity>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cell_type_reviews: Vec<crate::cell_types::LabelReview>,
     #[serde(default)]
     pub datasets: Vec<crate::datasets::DatasetRecord>,
     #[serde(default)]
@@ -159,6 +161,7 @@ impl Default for Document {
             hypotheses: vec![],
             benchmarks: vec![],
             activity: vec![],
+            cell_type_reviews: vec![],
             datasets: vec![],
             cohorts: vec![],
             cohort_definitions: vec![],

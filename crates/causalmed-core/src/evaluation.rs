@@ -279,10 +279,10 @@ fn calculate(
         .filter(|r| r.issues.is_empty())
         .map(|r| r.matrix.as_str())
         .collect();
-    if spaces.len() != 1 || sizes.len() > 1 {
+    if spaces.len() > 1 || sizes.len() > 1 {
         issues.push(reason("feature_space_mismatch", None));
     }
-    if matrices.len() != 1 {
+    if matrices.len() > 1 {
         issues.push(reason("matrix_mismatch", None));
     }
     let mut train = BTreeMap::new();
@@ -667,6 +667,33 @@ mod tests {
             .evaluations
             .is_empty());
     }
+    #[test]
+    fn disconnected_sources_keep_their_own_reasons_without_spurious_mismatches() {
+        let mut store = setup();
+        let ctx = context(&store.snapshot()).unwrap();
+        let mut result = output(&ctx);
+        for row in &mut result.inputs {
+            row.issues.push("file_changed".into());
+            row.matrix.clear();
+            row.feature_space_sha256 = None;
+            row.feature_count = 0;
+            row.matched_features = 0;
+            row.donors.clear();
+        }
+        store.record_outcome(ctx, result).unwrap();
+        let doc = store.run_real_baseline(eligibility(&store)).unwrap();
+        let baseline = doc.evaluations.last().unwrap();
+        assert!(baseline.abstained && baseline.mae.is_none());
+        for input in &baseline.context.inputs {
+            assert!(baseline.reasons.iter().any(|r| r.code == "file_changed"
+                && r.source_sha256.as_ref() == Some(&input.source_sha256)));
+        }
+        assert!(!baseline.reasons.iter().any(|r| matches!(
+            r.code.as_str(),
+            "feature_space_mismatch" | "matrix_mismatch"
+        )));
+    }
+
     #[test]
     fn mismatch_stale_and_unreviewed_abstain_without_scores() {
         let mut s = setup();

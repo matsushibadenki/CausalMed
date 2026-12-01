@@ -40,6 +40,243 @@ mod tests {
         ResearchStore,
     };
     use std::fs;
+    fn compare_reference(
+        source: &std::path::Path,
+        directory: &std::path::Path,
+        donor_column: &str,
+        feature_id: &str,
+        symbol_column: &str,
+        row: &evaluation::SourceOutcome,
+    ) {
+        // Test-only independent calculation from the original matrix and saved QC mask.
+        let script = r#"
+import anndata as ad, numpy as np, json, sys
+data = ad.read_h5ad(sys.argv[1])
+with np.load(sys.argv[2], allow_pickle=False) as qc:
+    keep = qc['retained']
+gene = data.var_names.get_loc(sys.argv[4])
+totals = np.asarray(data.X.sum(axis=1, dtype=np.float64)).ravel()
+genes = np.asarray((data.X > 0).sum(axis=1)).ravel()
+expected = (totals > 0) & (genes >= 200) & (genes <= 6000)
+symbols = data.var_names if sys.argv[5] == '_index' else data.var[sys.argv[5]]
+mito = np.asarray(symbols.str.upper().str.startswith('MT-'))
+if mito.any():
+    mt_counts = np.asarray(data.X[:, mito].sum(axis=1, dtype=np.float64)).ravel()
+    expected &= mt_counts * 100 <= totals * 20
+np.testing.assert_array_equal(keep, expected)
+counts = data.X[:, gene].toarray().ravel()[keep].astype(np.float64)
+library = totals[keep]
+values = np.log1p(counts / library * 10000)
+donors = data.obs[sys.argv[3]].astype(str).to_numpy()[keep]
+print(json.dumps({d: [int((donors == d).sum()), values[donors == d].mean()] for d in np.unique(donors)}))
+"#;
+        let output = std::process::Command::new(h5ad::python_path())
+            .args(["-c", script])
+            .arg(source)
+            .arg(directory.join("cells.npz"))
+            .arg(donor_column)
+            .arg(feature_id)
+            .arg(symbol_column)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let reference: std::collections::BTreeMap<String, (u64, f64)> =
+            serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(reference.len(), row.donors.len());
+        for donor in &row.donors {
+            let (cells, mean) = reference[&donor.label];
+            assert_eq!(donor.cells, cells);
+            assert!((donor.mean - mean).abs() < 1e-10);
+        }
+    }
+
+    mod pbmc_pair;
+
+    #[test]
+    #[ignore = "requires checksum-pinned public Kang and Heart Cell Atlas H5ADs and anndata"]
+    fn public_two_study_donor_observations_and_restored_abstention() {
+        let root = tempfile::tempdir().unwrap();
+        let project = project::create(root.path(), "Two public studies", 0).unwrap();
+        let worker = Worker::new(project.path());
+        let scope = worker.snapshot().project_key;
+        let mut store = ResearchStore::open(project.path().join("research.sqlite3")).unwrap();
+        let files = [
+            (
+                "CAUSALMED_TEST_DONOR_H5AD",
+                "e6a5adac64dcdeb36eaba27db49b63e0c64bb0ed4a64c6705971506b41c39830",
+                "replicate",
+                8,
+            ),
+            (
+                "CAUSALMED_TEST_HEART_H5AD",
+                "4a54acfa72faf108473f8c2705894eea2194b45a2b5e21b7630bdd32eaf1e808",
+                "donor",
+                14,
+            ),
+        ];
+        for (env, sha, column, _) in files {
+            let path = std::path::PathBuf::from(std::env::var(env).unwrap());
+            worker.reserve(120).unwrap();
+            worker.run_analysis(
+                &h5ad::python_path(),
+                h5ad::worker_script(),
+                &path,
+                &json!({"donorColumn":column}),
+                sha,
+            );
+            assert_eq!(
+                worker.snapshot().status,
+                "completed",
+                "{:?}",
+                worker.snapshot().error
+            );
+            let doc = datasets::register(&mut store, &worker, &scope, sha).unwrap();
+            let meta = &doc
+                .datasets
+                .iter()
+                .find(|r| r.observation.sha256 == sha)
+                .unwrap()
+                .metadata;
+            assert_eq!(meta.donor_column, column);
+            assert!(!meta.reviewed);
+            cohorts::capture(&mut store, &worker, &scope, sha, doc.revision).unwrap();
+        }
+        store
+            .set_evaluation_plan(
+                OutcomeSpec {
+                    feature_id: "ISG15".into(),
+                    feature_column: "_index".into(),
+                },
+                String::new(),
+                false,
+                store.snapshot().revision,
+            )
+            .unwrap();
+        let (ctx, inputs) = jobs(&store.snapshot(), &worker).unwrap();
+        worker.reserve(120).unwrap();
+        worker.run_outcome(ctx.clone(), inputs);
+        let state = worker.snapshot();
+        assert_eq!(state.status, "completed", "{:?}", state.error);
+        let result: OutcomeResult = serde_json::from_value(state.outcome_report.unwrap()).unwrap();
+        assert_eq!(result.inputs.len(), 2);
+        for (_, sha, column, count) in files {
+            let row = result
+                .inputs
+                .iter()
+                .find(|r| r.source_sha256 == sha)
+                .unwrap();
+            assert!(row.issues.is_empty(), "{:?}", row.issues);
+            assert_eq!(row.donors.len(), count);
+            let src = worker.export_source(&row.qc_id).unwrap();
+            compare_reference(&src.source, &src.directory, column, "ISG15", "_index", row);
+            eprintln!(
+                "{} retained={} donors={} genes={}",
+                column, row.retained, count, row.feature_count
+            );
+        }
+        store.record_outcome(ctx, result).unwrap();
+        let eligibility = cohorts::assess(&store.snapshot(), &worker, &scope).unwrap();
+        for check in &eligibility.cohorts {
+            assert_eq!(
+                check.issues.iter().any(|s| s == "qc_partial"),
+                check.source_sha256 == files[0].1
+            );
+            assert!(!check
+                .issues
+                .iter()
+                .any(|s| s == "qc_unavailable" || s == "source_unverified"));
+        }
+        let doc = store.run_real_baseline(eligibility).unwrap();
+        let stage = project::stage_save(project.path(), &doc, &worker).unwrap();
+        let package = root.path().join("public-studies.causalmed");
+        project::save(stage.path(), &package).unwrap();
+        let unpacked = project::unpack(&package, root.path()).unwrap();
+        let portable = project::validate(unpacked.path()).unwrap();
+        let db = unpacked.path().join("research.sqlite3");
+        ResearchStore::open(&db)
+            .unwrap()
+            .restore_document(portable, doc.revision)
+            .unwrap();
+        let mut reopened = ResearchStore::open(db).unwrap();
+        let restored = reopened.snapshot();
+        fs::copy(
+            unpacked.path().join("selected.json"),
+            unpacked.path().join("h5ad-metadata.json"),
+        )
+        .unwrap();
+        let baseline = restored.evaluations.last().unwrap();
+        assert!(baseline.abstained && baseline.control_mean.is_none() && baseline.mae.is_none());
+        for expected in [
+            "feature_space_mismatch",
+            "measurement_unreviewed",
+            "insufficient_donors",
+        ] {
+            assert!(baseline
+                .reasons
+                .iter()
+                .any(|reason| reason.code == expected));
+        }
+        assert_eq!(
+            json!(baseline.reasons),
+            json!(doc.evaluations.last().unwrap().reasons)
+        );
+        assert_eq!(
+            restored.evaluations[0]
+                .outcome
+                .as_ref()
+                .unwrap()
+                .inputs
+                .len(),
+            2
+        );
+        let rw = Worker::new(unpacked.path());
+        let (_, disconnected) = jobs(&restored, &rw).unwrap();
+        assert!(disconnected
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|job| job["issue"] == "file_changed"));
+        for (env, sha, _, _) in files {
+            let path = std::path::PathBuf::from(std::env::var(env).unwrap());
+            let cohort = restored
+                .cohorts
+                .iter()
+                .find(|c| c.observation.source_sha256 == sha)
+                .unwrap();
+            rw.select_history(&cohort.observation.qc_id).unwrap();
+            rw.reserve(120).unwrap();
+            rw.run_relink(&h5ad::python_path(), h5ad::worker_script(), &path, sha);
+            assert_eq!(
+                rw.snapshot().status,
+                "completed",
+                "{:?}",
+                rw.snapshot().error
+            );
+            assert_eq!(project::digest(&path).unwrap(), sha);
+        }
+        let (ctx, inputs) = jobs(&restored, &rw).unwrap();
+        rw.reserve(120).unwrap();
+        rw.run_outcome(ctx.clone(), inputs);
+        let restored_state = rw.snapshot();
+        assert_eq!(restored_state.status, "completed");
+        let again = restored_state.outcome_report.unwrap();
+        let original = doc.evaluations[0].outcome.as_ref().unwrap();
+        assert_eq!(again, json!(original));
+        reopened
+            .record_outcome(ctx, serde_json::from_value(again).unwrap())
+            .unwrap();
+        let eligibility =
+            cohorts::assess(&reopened.snapshot(), &rw, &rw.snapshot().project_key).unwrap();
+        let repeated = reopened.run_real_baseline(eligibility).unwrap();
+        let decision = repeated.evaluations.last().unwrap();
+        assert!(decision.abstained && decision.mae.is_none() && decision.control_mean.is_none());
+        assert_eq!(json!(decision.reasons), json!(baseline.reasons));
+    }
+
     #[test]
     #[ignore = "requires CAUSALMED_TEST_DONOR_H5AD and anndata"]
     fn public_scalar_outcome_restore_relink_abstention_and_project_isolation() {
@@ -93,13 +330,14 @@ mod tests {
         let selection = w
             .export_source(&ctx.inputs[0].cohort.observation.qc_id)
             .unwrap();
-        let reference=std::process::Command::new(h5ad::python_path()).args(["-c",r#"import anndata as ad,numpy as np,json,sys
-x=ad.read_h5ad(sys.argv[1]);q=np.load(sys.argv[2],allow_pickle=False);k=q['retained'];g=x.var_names.get_loc('ISG15');v=np.log1p(x.X[:,g].toarray().ravel()[k]/np.asarray(x.X.sum(axis=1)).ravel()[k]*10000);d=x.obs['replicate'].astype(str).to_numpy()[k];print(json.dumps({a:float(v[d==a].mean()) for a in np.unique(d)}))"#]).arg(&source).arg(selection.directory.join("cells.npz")).output().unwrap();
-        assert!(reference.status.success());
-        let means: Value = serde_json::from_slice(&reference.stdout).unwrap();
-        for donor in &out.inputs[0].donors {
-            assert!((donor.mean - means[&donor.label].as_f64().unwrap()).abs() < 2e-6);
-        }
+        compare_reference(
+            &source,
+            &selection.directory,
+            "replicate",
+            "ISG15",
+            "_index",
+            &out.inputs[0],
+        );
         eprintln!(
             "public ISG15 retained={} donors={:?}",
             out.inputs[0].retained,

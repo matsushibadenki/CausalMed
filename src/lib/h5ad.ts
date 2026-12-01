@@ -1,9 +1,16 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { useSyncExternalStore } from 'react';
-export type QcOptions = { matrix:string; geneColumn:string; mitoPrefix:string; donorColumn:string; minGenes:number; maxGenes:number|null; minCounts:number; maxCounts:number|null; maxMitoPct:number|null };
+export type QcOptions = { matrix:string; geneColumn:string; mitoPrefix:string; donorColumn:string; cellTypeColumn?:string; minGenes:number; maxGenes:number|null; minCounts:number; maxCounts:number|null; maxMitoPct:number|null };
 export type Histogram = { counts:number[];edges:number[];log:boolean;median:number;min:number;max:number;lower:number|null;upper:number|null };
-export type QcReport = { version:number;status:string;options:QcOptions;features:number;mitoFeatures:number;cells:number;retained:number|null;excluded:number|null;zeroCells:number|null;invalidValues:{nonfinite:number;negative:number;fractional:number};failures:Record<string,number>;metrics:Partial<Record<'counts'|'genes'|'mito',Histogram>>;donor:{column:string;distinct:number;missing:number;missingRetained:number|null;otherCells:number;groups:{label:string;cells:number;retained:number|null}[]} };
+export type DonorComposition =
+  | {status:'complete'; types:string[]; rows:{donor:string; retained:number; counts:number[]; missing:number}[]; missingDonor:number}
+  | {status:'sample'; types:string[]; retained:number; counts:number[]; missing:number}
+  | {status:'donor_limit'|'type_limit'};
+type SampleCompositionSide = Extract<DonorComposition, {status:'sample'}> & {column:string; manifestSha256:string};
+export type CompositionSide = Extract<DonorComposition, {status:'complete'}> & {column:string; manifestSha256:string};
+export type CompositionPair = {left:CompositionSide; right:CompositionSide};
+export type QcReport = { composition?:DonorComposition; version:number;status:string;options:QcOptions;features:number;mitoFeatures:number;cells:number;retained:number|null;excluded:number|null;zeroCells:number|null;invalidValues:{nonfinite:number;negative:number;fractional:number};failures:Record<string,number>;metrics:Partial<Record<'counts'|'genes'|'mito',Histogram>>;donor:{column:string;distinct:number;missing:number;missingRetained:number|null;otherCells:number;groups:{label:string;cells:number;retained:number|null}[]} };
 export type QcSelection = {id:string;createdAt:string;sha256:string;manifestSha256:string;retained:number;excluded:number};
 export type ExportReceipt = {kind:string;selectionId:string;fileName:string;sha256:string;bytes:number;retained:number;excluded:number};
 export type H5adReport = {
@@ -17,7 +24,7 @@ export type H5adState = {
   runtime:{kind:string;pythonVersion:string|null;anndataVersion:string|null;error:string|null};
   resources:{residentBytes:number;peakResidentBytes:number;cpuMillis:number;samples:number};executionLimits:ResourceLimits|null;resourceSettings:{version:number;revision:number;limits:ResourceLimits};resourceSettingsInvalid:boolean;resourceMonitorSupported:boolean;
   projectKey:string;sourceLinked:boolean;sourceName:string|null;
-  comparison:{leftId:string;rightId:string;comparable:boolean;bothRetained?:number;bothExcluded?:number;removed?:number;added?:number}|null;
+  comparison:{leftId:string;rightId:string;comparable:boolean;composition?:CompositionPair;sampleCompositions?:{left:SampleCompositionSide;right:SampleCompositionSide};bothRetained?:number;bothExcluded?:number;removed?:number;added?:number}|null;
   id: number; status: string; percent: number; phase: string; elapsedMs: number;
   timeoutSeconds: number; operation:string;lastExport:ExportReceipt|null;canAnalyze:boolean; error: string | null; report: H5adReport | null;
 };

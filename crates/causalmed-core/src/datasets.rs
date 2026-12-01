@@ -63,6 +63,44 @@ fn url(s: &str) -> bool {
                 && u.password().is_none()
         })
 }
+
+/// Prefill editable provenance only for the exact public distribution.
+/// A re-encoded or derived file has its own identity and starts without roles.
+fn initial_metadata(o: &DatasetObservation) -> DatasetMetadata {
+    let mut metadata = DatasetMetadata {
+        name: o.name.chars().take(48).collect(),
+        ..Default::default()
+    };
+    let (source_url, citation, donor, perturbation) = match o.sha256.as_str() {
+        "e6a5adac64dcdeb36eaba27db49b63e0c64bb0ed4a64c6705971506b41c39830" => (
+            "https://exampledata.scverse.org/pertpy/kang_2018.h5ad",
+            "Kang et al. (2018). Multiplexed droplet single-cell RNA-sequencing using natural genetic variation. doi:10.1038/nbt.4042",
+            "replicate",
+            "label",
+        ),
+        "4a54acfa72faf108473f8c2705894eea2194b45a2b5e21b7630bdd32eaf1e808" => (
+            "https://raw.githubusercontent.com/YosefLab/scVI-data/master/hca_subsampled_20k.h5ad",
+            "Litviňuková et al. (2020). Cells of the adult human heart. doi:10.1038/s41586-020-2797-4",
+            "donor",
+            "",
+        ),
+        _ => return metadata,
+    };
+    let observed = |column: &str| {
+        o.annotation_schema
+            .iter()
+            .find(|c| c.name == column)
+            .map(|c| c.name.clone())
+            .unwrap_or_default()
+    };
+    metadata.source_url = source_url.into();
+    metadata.source_version = format!("SHA-256 {}", o.sha256);
+    metadata.citation = citation.into();
+    metadata.donor_column = observed(donor);
+    metadata.cell_type_column = observed("cell_type");
+    metadata.perturbation_column = observed(perturbation);
+    metadata
+}
 fn validate(record: &DatasetRecord) -> Result<()> {
     let o = &record.observation;
     let m = &record.metadata;
@@ -193,14 +231,10 @@ impl ResearchStore {
             existing.observation = observation;
             existing.updated_at = chrono::Utc::now().to_rfc3339();
         } else {
-            let name = observation.name.chars().take(48).collect();
             let now = chrono::Utc::now().to_rfc3339();
             doc.datasets.push(DatasetRecord {
+                metadata: initial_metadata(&observation),
                 observation,
-                metadata: DatasetMetadata {
-                    name,
-                    ..Default::default()
-                },
                 created_at: now.clone(),
                 updated_at: now,
                 reviewed_at: None,
@@ -295,6 +329,30 @@ mod tests {
         restored.restore_document(a.snapshot(), 0).unwrap();
         assert_eq!(restored.snapshot().datasets[0].metadata, m);
     }
+    #[test]
+    fn public_defaults_require_exact_bytes_and_preserve_explicit_edits() {
+        let mut store = ResearchStore::in_memory().unwrap();
+        let mut file = observation();
+        file.name = "hca_subsampled_20k.h5ad".into();
+        let unknown = store.register_dataset(file.clone()).unwrap();
+        assert!(unknown.datasets[0].metadata.donor_column.is_empty());
+        file.sha256 = "4a54acfa72faf108473f8c2705894eea2194b45a2b5e21b7630bdd32eaf1e808".into();
+        let known = store.register_dataset(file.clone()).unwrap();
+        let mut metadata = known.datasets[1].metadata.clone();
+        assert_eq!(metadata.donor_column, "donor");
+        assert!(metadata.cell_type_column.is_empty()); // Absent in this saved schema.
+        assert!(metadata.perturbation_column.is_empty());
+        assert!(metadata.license.is_empty() && !metadata.reviewed);
+        metadata.donor_column.clear();
+        store
+            .update_dataset(&file.sha256, metadata.clone(), known.revision)
+            .unwrap();
+        assert_eq!(
+            store.register_dataset(file).unwrap().datasets[1].metadata,
+            metadata
+        );
+    }
+
     #[test]
     fn rejects_invalid_roles_urls_and_conflicting_observations() {
         let mut s = ResearchStore::in_memory().unwrap();

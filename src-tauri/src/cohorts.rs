@@ -66,7 +66,9 @@ pub(crate) fn observe(
         perturbation_column: dataset.metadata.perturbation_column.clone(),
         retained: qc["retained"].as_u64().ok_or("invalid_cohort")?,
         missing_retained: donor["missingRetained"].as_u64().ok_or("invalid_cohort")?,
-        qc_status: qc["status"].as_str().ok_or("invalid_cohort")?.into(),
+        qc_status: cohort_qc_status(qc["status"].as_str())
+            .ok_or("invalid_cohort")?
+            .into(),
         donors: donor["groups"]
             .as_array()
             .ok_or("invalid_cohort")?
@@ -82,6 +84,14 @@ pub(crate) fn observe(
         perturbation_value: single(qc, &dataset.metadata.perturbation_column),
     };
     Ok(observation)
+}
+/// The worker calls successful QC "ready"; portable cohort snapshots use "complete".
+fn cohort_qc_status(status: Option<&str>) -> Option<&'static str> {
+    match status? {
+        "ready" | "complete" => Some("complete"),
+        "partial" => Some("partial"),
+        _ => None,
+    }
 }
 fn single(qc: &serde_json::Value, column: &str) -> Option<String> {
     let g = &qc["annotationContext"][column];
@@ -118,7 +128,7 @@ fn matches(o: &CohortObservation, r: &serde_json::Value) -> bool {
         && qc["donor"]["column"] == o.donor_column
         && qc["retained"] == o.retained
         && qc["donor"]["missingRetained"] == o.missing_retained
-        && qc["status"] == o.qc_status
+        && cohort_qc_status(qc["status"].as_str()) == Some(o.qc_status.as_str())
         && donors.as_ref() == Some(&o.donors)
         && single(qc, &o.condition_column) == o.condition_value
         && single(qc, &o.perturbation_column) == o.perturbation_value
@@ -203,6 +213,15 @@ pub fn assess(doc: &Document, worker: &Worker, key: &str) -> Result<Eligibility,
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn completed_worker_qc_and_legacy_status_share_the_portable_encoding() {
+        assert_eq!(cohort_qc_status(Some("ready")), Some("complete"));
+        assert_eq!(cohort_qc_status(Some("complete")), Some("complete"));
+        assert_eq!(cohort_qc_status(Some("partial")), Some("partial"));
+        assert_eq!(cohort_qc_status(Some("invalid_counts")), None);
+        assert_eq!(cohort_qc_status(None), None);
+    }
+
     #[test]
     fn source_integrity_is_bounded_and_rechecks_content() {
         let dir = tempfile::tempdir().unwrap();

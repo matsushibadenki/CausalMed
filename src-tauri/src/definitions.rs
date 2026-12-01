@@ -227,6 +227,10 @@ mod tests {
     #[test]
     #[ignore = "requires CAUSALMED_TEST_DONOR_H5AD and anndata"]
     fn public_mixed_cohorts_export_adopt_restore_and_recheck_isolated() {
+        let timeout = std::env::var("CAUSALMED_TEST_TIMEOUT_SECONDS")
+            .ok()
+            .map(|value| value.parse::<u64>().expect("invalid QA timeout"))
+            .unwrap_or(120);
         let root = tempfile::tempdir().unwrap();
         let a = project::create(root.path(), "Cohort A QA", 0).unwrap();
         let b = project::create(root.path(), "Cohort B QA", 0).unwrap();
@@ -236,7 +240,7 @@ mod tests {
         let worker = Worker::new(a.path());
         let scope = worker.snapshot().project_key;
         let mut store = ResearchStore::open(a.path().join("research.sqlite3")).unwrap();
-        worker.reserve(120).unwrap();
+        worker.reserve(timeout).unwrap();
         worker.run_analysis(
             &h5ad::python_path(),
             h5ad::worker_script(),
@@ -329,7 +333,7 @@ mod tests {
             let export_source = worker
                 .export_source(&def.payload.alignment.observation.qc_id)
                 .unwrap();
-            worker.reserve(120).unwrap();
+            worker.reserve(timeout).unwrap();
             worker.run_cohort_export(
                 &h5ad::python_path(),
                 h5ad::worker_script(),
@@ -387,7 +391,7 @@ print('COHORT_REAL',sys.argv[4],len(rows),len(c.var_names))"#;
                 String::from_utf8_lossy(&checked.stderr)
             );
             println!("{}", String::from_utf8_lossy(&checked.stdout));
-            worker.reserve(120).unwrap();
+            worker.reserve(timeout).unwrap();
             worker.run_analysis(
                 &h5ad::python_path(),
                 h5ad::worker_script(),
@@ -449,7 +453,7 @@ print('COHORT_REAL',sys.argv[4],len(rows),len(c.var_names))"#;
         assert!(mixed.issues.contains(&"perturbation_unresolved".into()));
         // Same child SHA in another project cannot import the first project's donor links.
         let bw = Worker::new(b.path());
-        bw.reserve(120).unwrap();
+        bw.reserve(timeout).unwrap();
         bw.run_analysis(
             &h5ad::python_path(),
             h5ad::worker_script(),
@@ -492,7 +496,7 @@ print('COHORT_REAL',sys.argv[4],len(rows),len(c.var_names))"#;
                 path.file_name().unwrap().to_string_lossy()
             ));
             fs::rename(path, &moved).unwrap();
-            rw.reserve(120).unwrap();
+            rw.reserve(timeout).unwrap();
             rw.run_relink(&h5ad::python_path(), h5ad::worker_script(), &moved, &sha);
             assert_eq!(rw.snapshot().status, "completed");
         }
@@ -507,7 +511,7 @@ print('COHORT_REAL',sys.argv[4],len(rows),len(c.var_names))"#;
         let restored_source = restart
             .export_source(&def.payload.alignment.observation.qc_id)
             .unwrap();
-        restart.reserve(120).unwrap();
+        restart.reserve(timeout).unwrap();
         restart.run_cohort_export(
             &h5ad::python_path(),
             h5ad::worker_script(),
@@ -524,6 +528,68 @@ print('COHORT_REAL',sys.argv[4],len(rows),len(c.var_names))"#;
         assert_eq!(
             receipt["matched"].as_u64().unwrap(),
             doc.cohort_definitions[2].exports[0].matched
+        );
+        let comparison = std::process::Command::new(h5ad::python_path())
+            .args([
+                "-c",
+                r#"import anndata as ad
+import h5py
+import numpy as np
+import pandas as pd
+import sys
+
+first, restored = (ad.read_h5ad(path) for path in sys.argv[1:])
+assert first.shape == restored.shape and first.X.format == restored.X.format
+for name in ('data', 'indices', 'indptr'):
+    np.testing.assert_array_equal(getattr(first.X, name), getattr(restored.X, name))
+pd.testing.assert_frame_equal(first.obs, restored.obs)
+pd.testing.assert_frame_equal(first.var, restored.var)
+for key in first.uns:
+    if key.startswith(('causalmed_qc_', 'causalmed_cohort_')):
+        assert first.uns[key] == restored.uns[key], key
+
+def compare_dictionary_links(a, b, seen, reverse):
+    left = h5py.h5o.get_info(a.id).addr
+    right = h5py.h5o.get_info(b.id).addr
+    if left in seen:
+        assert seen[left] == right
+        return
+    assert right not in reverse
+    seen[left] = right
+    reverse.add(right)
+    assert list(a.attrs) == list(b.attrs)
+    for key in a.attrs:
+        np.testing.assert_array_equal(a.attrs[key], b.attrs[key])
+    if isinstance(a, h5py.Dataset):
+        assert (a.shape, a.dtype) == (b.shape, b.dtype)
+        return
+    assert list(a) == list(b)
+    for key in a:
+        x, y = a.get(key, getlink=True), b.get(key, getlink=True)
+        assert type(x) == type(y)
+        if isinstance(x, h5py.HardLink):
+            compare_dictionary_links(a[key], b[key], seen, reverse)
+        else:
+            assert x.path == y.path
+            if isinstance(x, h5py.ExternalLink):
+                assert x.filename == y.filename
+
+with h5py.File(sys.argv[1]) as a, h5py.File(sys.argv[2]) as b:
+    for parent in ('obs', 'var'):
+        for key in a[parent]:
+            node = a[parent][key]
+            if isinstance(node, h5py.Group) and node.attrs.get('encoding-type') == 'categorical':
+                compare_dictionary_links(node['categories'], b[parent][key]['categories'], {}, set())
+"#,
+            ])
+            .arg(root.path().join("moved-cohort-2.h5ad"))
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(
+            comparison.status.success(),
+            "{}",
+            String::from_utf8_lossy(&comparison.stderr)
         );
         assert_eq!(
             project::digest(&root.path().join("moved-original.h5ad")).unwrap(),

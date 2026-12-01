@@ -310,6 +310,32 @@ def copy_native_compound_tile(source, target, bounds):
         )
 
 
+def write_borrowed_strings(target, start, labels):
+    """Write validated VLEN strings while their NUL-terminated buffers are live."""
+    import ctypes
+    import h5py
+    from h5py._objects import phil
+
+    library, _, _ = _vlen_hdf5()
+    empty = ctypes.create_string_buffer(1)
+    # Keep labels alive until the synchronous write returns. The views point
+    # to the start of buffers allocated by read_bounded_vlen.
+    pointers = (ctypes.c_void_p * len(labels))(
+        *(ctypes.addressof(ctypes.c_char.from_buffer(label)) if len(label)
+          else ctypes.addressof(empty) for label in labels)
+    )
+    with phil:
+        datatype = target.id.get_type()
+        space = target.id.get_space()
+        space.select_hyperslab((start,), (len(labels),))
+        memory = h5py.h5s.create_simple((len(labels),))
+        ctypes.set_errno(0)
+        check_native_hdf5(
+            library.H5Dwrite(target.id.id, datatype.id, memory.id, space.id, 0, pointers),
+            'invalid_export',
+        )
+
+
 def with_small_metadata_caches(files, transfer):
     """Temporarily reduce HDF5 metadata caching during VLEN operations."""
     from h5py._objects import phil

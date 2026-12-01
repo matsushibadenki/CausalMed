@@ -1,3 +1,4 @@
+import { CellTypeComposition } from './CellTypeComposition';
 import { QcExports } from './QcExports';
 import { useState } from 'react';
 import { Play, SlidersHorizontal, Users, TriangleAlert } from 'lucide-react';
@@ -48,6 +49,7 @@ export function ExpressionQC({report,locale,active,canAnalyze,timeout}:{report:H
         {donor.groups.map((row,index)=>{const max=Math.max(...donor.groups.map(r=>r.cells),1);return <div className="qc-donor-row" key={index}><span>{row.label}</span><div className="qc-donor-bar" role="img" aria-label={`${row.label}: ${row.retained??'—'} / ${row.cells}`} style={{width:`${row.cells/max*100}%`}}><span style={{width:`${(row.retained??row.cells)/row.cells*100}%`}}/></div><span>{row.retained?.toLocaleString()??'—'} / {row.cells.toLocaleString()}</span></div>;})}
         {donor.otherCells ? <small>{t.other}: {donor.otherCells.toLocaleString()}</small> : null}<small className="source-note">{t.unverified}</small>
       </section> : null}
+      {qc.composition && qc.options.cellTypeColumn ? <CellTypeComposition data={qc.composition} sampleWide={!qc.options.donorColumn} column={qc.options.cellTypeColumn} locale={locale}/> : null}
       {valid ? <>
         <div className="qc-chart-grid">{(['counts','genes','mito'] as const).map(key=>{
           const histogram = qc.metrics[key];
@@ -59,7 +61,10 @@ export function ExpressionQC({report,locale,active,canAnalyze,timeout}:{report:H
       </> : null}
     </> : null}
     <form onSubmit={event=>{event.preventDefault();setPending(true);setError('');void analyzeH5ad(options,report.sha256,timeout).catch(error=>setError(String(error))).finally(()=>setPending(false));}}>
-      <div className="qc-mapping"><label><Users size={15}/>{t.donor}<select aria-label={t.donor} value={options.donorColumn} disabled={active || pending} onChange={e=>setOptions({...options,donorColumn:e.target.value})}><option value="">{t.unmapped}</option>{report.obsColumns.map(column=><option key={column}>{column}</option>)}</select></label><Info text={t.donorHelp}/><button type="submit" className="button" disabled={!canAnalyze || active || pending}><Play size={13}/>{t.run}</button></div>
+      <div className="qc-mapping"><label><Users size={15}/>{t.donor}<select aria-label={t.donor} value={options.donorColumn} disabled={active || pending} onChange={e=>setOptions({...options,donorColumn:e.target.value,cellTypeColumn:e.target.value!==options.cellTypeColumn ? options.cellTypeColumn : undefined})}><option value="">{t.unmapped}</option>{report.obsColumns.map(column=><option key={column}>{column}</option>)}</select></label><Info text={t.donorHelp}/>
+        <label>{t.cellTypeColumn}<select value={options.cellTypeColumn ?? ''} disabled={active || pending} onChange={e=>setOptions({...options,cellTypeColumn:e.target.value || undefined})}>
+          <option value="">{t.unmapped}</option>{report.obsColumns.filter(c=>c!==options.donorColumn).map(c=><option key={c}>{c}</option>)}
+        </select></label><button type="submit" className="button" disabled={!canAnalyze || active || pending}><Play size={13}/>{t.run}</button></div>
       <details className="qc-options"><summary>{t.options}</summary><fieldset disabled={active || pending}><div className="qc-option-grid">
         <label>{t.matrix}<select value={options.matrix} onChange={e=>setOptions({...options,matrix:e.target.value,geneColumn:'_index'})}>{(report.matrices ?? ['X']).map(matrix=><option key={matrix}>{matrix}</option>)}</select></label>
         <label>{t.geneColumn}<select value={options.geneColumn} onChange={e=>setOptions({...options,geneColumn:e.target.value})}><option value="_index">{t.index}</option>{geneColumns.map(column=><option key={column}>{column}</option>)}</select></label>

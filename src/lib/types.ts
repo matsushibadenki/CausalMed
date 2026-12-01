@@ -9,7 +9,11 @@ export interface ImportRecord { id: string; sha256: string; importedAt: string; 
 export interface NewHypothesis { title: string; edgeId: string; intervention: string; falsification: string }
 export interface Hypothesis extends NewHypothesis { id: string; status: HypothesisStatus; createdAt: string; safety: string }
 export interface Benchmark { id: string; createdAt: string; model: string; synthetic: boolean; datasetSha256: string; heldOutDataset: string; heldOutPerturbation: string; trainIds: string[]; testIds: string[]; trainDonors: number; testDonors: number; controlMean: number; donorMae: number; abstained: boolean; reason: string | null }
+export type LabelDecision = 'equivalent' | 'distinct' | 'uncertain';
+export interface LabelRef { qcId: string; manifestSha256: string; label: string }
+export interface LabelReview { left: LabelRef; right: LabelRef; decision: LabelDecision; evidence: string }
 export interface ResearchDocument {
+  cellTypeReviews?: LabelReview[];
   evaluationPlan:EvaluationPlan; evaluations:EvaluationRecord[];
   schemaVersion: number; revision: number; projectName: string;
   cohortDefinitions:CohortDefinition[]; cohorts:CohortReview[]; datasets: DatasetRecord[]; sources: Source[]; edges: Edge[]; imports: ImportRecord[];

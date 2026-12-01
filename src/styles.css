@@ -474,3 +474,44 @@ dialog footer { display: flex; justify-content: flex-end; gap: var(--space-2); m
 .qc-history-disclosure .qc-history {
   margin-inline: 0;
 }
+
+.paired-donors { margin-block: 1rem; min-width: 0; overflow-wrap: anywhere; }
+.paired-donors header { display: flex; align-items: center; gap: .5rem; }
+.paired-donors h3, .paired-donors p { margin-block: .45rem; }
+.paired-donors select { width: 100%; min-width: 0; }
+.paired-donors table { width: 100%; min-width: 0; table-layout: fixed; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.paired-donors th, .paired-donors td { text-align: end; padding: .35rem; border-bottom: 1px solid var(--color-rule); }
+.paired-donors th:first-child { width: 42%; text-align: start; }
+.paired-donors th:last-child, .paired-donors td:last-child { width: auto; color: inherit; }
+.paired-donors th small { display: block; font-weight: normal; }
+
+.qc-composition { margin-block: 1rem; min-width: 0; overflow-wrap: anywhere; }
+.qc-composition header, .qc-composition label { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.qc-composition h4, .qc-composition p { margin-block: .45rem; }
+.qc-composition select { max-width: 100%; }
+.qc-composition ul { padding: 0; list-style: none; }
+.qc-composition li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(20px, 1fr) minmax(12ch, auto); gap: .6rem; align-items: center; padding-block: .22rem; font-variant-numeric: tabular-nums; }
+.composition-track { height: 7px; background: var(--color-hover); border-radius: 3px; overflow: hidden; }
+.composition-track i { display: block; height: 100%; background: var(--color-intervention); }
+
+.qc-composition li > :last-child { text-align: end; }
+
+.label-review { min-width: 0; margin: .75rem 0 0; padding: .7rem; border: 1px solid var(--color-control-border); border-radius: .5rem; }
+.label-review legend { font-weight: 650; }
+.label-review-sides { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,15rem),1fr)); gap: .7rem; }
+.label-review label { display: grid; gap: .25rem; margin: .35rem 0; min-width: 0; }
+.label-review-side { min-width: 0; overflow-wrap: anywhere; }
+.label-review select, .label-review textarea { width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; }
+.label-review textarea { resize: vertical; }
+.label-review summary { cursor: pointer; }
+.label-review ul { padding-inline-start: 1rem; }
+.label-review li button { white-space: normal; overflow-wrap: anywhere; }
+.label-coverage { display: grid; gap: .12rem; margin: .45rem 0; }
+.label-review-side th small { display: block; font-weight: normal; }
+
+.label-coverage meter { width: 100%; height: .65rem; }
+.coverage-counts { display: flex; flex-wrap: wrap; column-gap: .65rem; }
+.coverage-counts bdi, .coverage-counts span:last-child { white-space: nowrap; }
+
+.qc-sample-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: 1rem; }
+.qc-sample-pair > section { min-width: 0; overflow-wrap: anywhere; }

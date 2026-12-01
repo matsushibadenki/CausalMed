@@ -1,5 +1,6 @@
 export const qcText = {
  en: {
+  cellTypeColumn:'Annotation column', sampleComposition:'Sample annotation counts', otherLabels:'Remaining labels', sampleHelp:'Shares use all retained cells in this file, including unannotated cells. Donor identities are unmapped.', noSampleCells:'No retained cells', composition:'Cell types by donor', compositionHelp:'Shares use all retained cells of the selected donor, including cells with missing type. All conditions in this file contribute. For an arm-specific view, run QC on an exported cohort.', chooseDonor:'Select donor', missingType:'Unannotated', noDonorCells:'No retained cells with a donor ID', donorLimit:'Composition unavailable. The donor census exceeds 30 identities or a label exceeds 200 UTF-8 bytes.', typeLimit:'Composition unavailable. The selected annotation exceeds 64 labels or the label size limit.',
   features:'features', title:'Expression QC', run:'Run QC', donor:'Donor column', unmapped:'Not mapped', saved:'Saved analysis', retained:'Retained candidates', excluded:'Exclusion candidates',
   counts:'Counts / cell', genes:'Genes / cell', mito:'Mitochondrial counts (%)', median:'Median', log:'log₁₀(1 + value)', cells:'cells',
   options:'QC settings', matrix:'Count matrix', geneColumn:'Gene symbols', index:'Feature index', prefix:'Mitochondrial prefix',
@@ -15,6 +16,7 @@ export const qcText = {
   invalid_qc_options:'Check the QC thresholds and settings.', invalid_donor_column:'The donor column was not found.', invalid_gene_column:'The gene-symbol column was not found.', invalid_matrix:'The selected matrix is unavailable or unsupported.', file_changed:'The source file changed. Import it again.', source_unavailable:'The source path is unavailable. Import the H5AD again.', expression:'Expression QC', mitoUndefined:'Zero-count cells are excluded from the mitochondrial percentage distribution.',
  },
  ja: {
+  cellTypeColumn:'注釈列', sampleComposition:'試料全体の注釈内訳', otherLabels:'残りのラベル', sampleHelp:'割合の分母は、このファイルの保持細胞全体です。未注釈の細胞も含みます。ドナーは未対応付けです。', noSampleCells:'保持細胞はありません', composition:'ドナー別の細胞種構成', compositionHelp:'割合の分母は選んだドナーの保持細胞全体です。細胞種が未注釈の細胞も含みます。この原本の全条件を集計します。群別に見るには、書き出したコホートでQCを実行してください。', chooseDonor:'ドナーを選択', missingType:'未注釈', noDonorCells:'ドナーIDのある保持細胞はありません', donorLimit:'構成を集計できません。ドナーが30名、またはラベルがUTF-8で200バイトの上限を超えています。', typeLimit:'構成を集計できません。注釈ラベルが64種類、またはラベル長の上限を超えています。',
   features:'特徴量', title:'発現値 QC', run:'QC を実行', donor:'ドナー列', unmapped:'未対応', saved:'保存済みの解析', retained:'保持候補', excluded:'除外候補',
   counts:'カウント数 / 細胞', genes:'検出遺伝子数 / 細胞', mito:'ミトコンドリア比率 (%)', median:'中央値', log:'log₁₀(1 + 値)', cells:'細胞',
   options:'QC 設定', matrix:'カウント行列', geneColumn:'遺伝子シンボル', index:'特徴量インデックス', prefix:'ミトコンドリア接頭辞',
@@ -30,6 +32,7 @@ export const qcText = {
   invalid_qc_options:'QC のしきい値と設定を確認してください。', invalid_donor_column:'指定したドナー列がありません。', invalid_gene_column:'遺伝子シンボル列がありません。', invalid_matrix:'指定した行列は利用できないか、未対応の形式です。', file_changed:'原本が変更されています。再取り込みしてください。', source_unavailable:'原本の場所が不明です。H5AD を再取り込みしてください。', expression:'発現値 QC', mitoUndefined:'ゼロカウント細胞はミトコンドリア比率の分布から除外します。',
  },
  zh: {
+  cellTypeColumn:'注释列', sampleComposition:'样本注释分布', otherLabels:'其余标签', sampleHelp:'占比按本文件的全部保留细胞计算，包含未标注的细胞。尚未映射供体。', noSampleCells:'没有保留细胞', composition:'各供体的细胞类型构成', compositionHelp:'占比的分母是所选供体的全部保留细胞，含未标注细胞类型的细胞。汇总本文件中的所有条件。要按组查看，请对导出的队列运行质控。', chooseDonor:'选择供体', missingType:'未标注', noDonorCells:'没有带供体 ID 的保留细胞', donorLimit:'无法汇总构成。供体数超过 30 个或标签超过 200 个 UTF-8 字节。', typeLimit:'无法汇总构成。注释标签超过 64 种或标签长度超过上限。',
   features:'特征', title:'表达值 QC', run:'运行 QC', donor:'供体列', unmapped:'未映射', saved:'已保存的分析', retained:'保留候选', excluded:'排除候选',
   counts:'每细胞计数', genes:'每细胞检出基因', mito:'线粒体计数比例 (%)', median:'中位数', log:'log₁₀(1 + 值)', cells:'细胞',
   options:'QC 设置', matrix:'计数矩阵', geneColumn:'基因符号', index:'特征索引', prefix:'线粒体前缀',

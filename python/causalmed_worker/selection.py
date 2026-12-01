@@ -58,8 +58,7 @@ def save_selection(directory, report, arrays):
             'excluded': report['qc']['excluded']}
 
 
-def load_selection(directory, expected):
-    import numpy as np
+def selection_manifest(directory, expected):
     directory = Path(directory)
     manifest_path, cells_path = directory / 'manifest.json', directory / 'cells.npz'
     if file_digest(manifest_path) != expected['manifestSha256'] or file_digest(cells_path) != expected['sha256']:
@@ -67,8 +66,13 @@ def load_selection(directory, expected):
     manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
     if manifest['analysisId'] != expected['id'] or manifest['selectionSha256'] != expected['sha256']:
         raise ValueError('selection_changed')
+    return manifest
+
+
+def selection_arrays(directory, manifest):
+    import numpy as np
     n = manifest['source']['cells']
-    arrays = map_selection_arrays(cells_path, n)
+    arrays = map_selection_arrays(Path(directory) / 'cells.npz', n)
     if arrays['retained'].dtype != np.bool_:
         raise ValueError('selection_changed')
     retained = 0
@@ -81,7 +85,12 @@ def load_selection(directory, expected):
         retained += int(arrays['retained'][block].sum())
     if retained != manifest['qc']['retained']:
         raise ValueError('selection_changed')
-    return manifest, arrays
+    return arrays
+
+
+def load_selection(directory, expected):
+    manifest = selection_manifest(directory, expected)
+    return manifest, selection_arrays(directory, manifest)
 
 
 def map_selection_arrays(path, length):
@@ -221,11 +230,22 @@ def export_selection(source, directory, output, expected, kind, progress=lambda 
 
 def compare_selections(left_dir, left, right_dir, right):
     import numpy as np
-    a, aa = load_selection(left_dir, left)
-    b, bb = load_selection(right_dir, right)
+    a = selection_manifest(left_dir, left)
+    b = selection_manifest(right_dir, right)
     result = {'leftId': left['id'], 'rightId': right['id'], 'comparable': False}
     if a['source']['sha256'] != b['source']['sha256']:
+        sides = []
+        for manifest, selection in ((a, left), (b, right)):
+            composition = manifest['qc'].get('composition', {})
+            if composition.get('status') not in ('complete', 'sample'):
+                break
+            sides.append(dict(composition, manifestSha256=selection['manifestSha256'],
+                              column=manifest['qc']['options']['cellTypeColumn']))
+        if len(sides) == 2 and sides[0]['status'] == sides[1]['status']:
+            key = 'composition' if sides[0]['status'] == 'complete' else 'sampleCompositions'
+            result[key] = {'left': sides[0], 'right': sides[1]}
         return result
+    aa, bb = selection_arrays(left_dir, a), selection_arrays(right_dir, b)
     if not np.array_equal(aa['source_row'], bb['source_row']) or not np.array_equal(aa['cell_id'], bb['cell_id']):
         raise ValueError('selection_changed')
     ar, br = aa['retained'], bb['retained']

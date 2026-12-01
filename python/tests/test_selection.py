@@ -111,7 +111,16 @@ class SelectionTests(unittest.TestCase):
             changed = Path(directory)/'different.h5ad'
             data = ad.read_h5ad(source); data.uns['different'] = True; data.write_h5ad(changed)
             c_dir=Path(directory)/'c'; c=inspect(changed,options={'minGenes':1},artifact_dir=c_dir)
-            self.assertFalse(compare_selections(a_dir,a['selection'],c_dir,c['selection'])['comparable'])
+            from unittest.mock import patch
+            with patch('causalmed_worker.selection.map_selection_arrays',
+                       side_effect=AssertionError('distinct sources should only read archives for hashing')):
+                cross = compare_selections(a_dir, a['selection'], c_dir, c['selection'])
+                self.assertFalse(cross['comparable'])
+                self.assertNotIn('composition', cross)
+                with (c_dir / 'cells.npz').open('ab') as stream:
+                    stream.write(b'tamper')
+                with self.assertRaisesRegex(ValueError, 'selection_changed'):
+                    compare_selections(a_dir, a['selection'], c_dir, c['selection'])
             with (b_dir/'cells.npz').open('ab') as stream: stream.write(b'tamper')
             with self.assertRaisesRegex(ValueError,'selection_changed'):
                 compare_selections(a_dir,a['selection'],b_dir,b['selection'])

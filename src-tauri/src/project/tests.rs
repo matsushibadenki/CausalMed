@@ -298,10 +298,15 @@ fn real_project_restore_relink_and_historical_export() {
         &crate::h5ad::python_path(),
         crate::h5ad::worker_script(),
         &original,
-        &serde_json::json!({"donorColumn":"replicate"}),
+        &serde_json::json!({"donorColumn":"replicate","cellTypeColumn":"cell_type"}),
         "",
     );
     let first = worker.snapshot().report.unwrap();
+    assert_eq!(first["qc"]["composition"]["status"], "complete");
+    assert_eq!(
+        first["qc"]["composition"]["rows"].as_array().unwrap().len(),
+        8
+    );
     let id = first["selection"]["id"].as_str().unwrap();
     let scope = worker.snapshot().project_key;
     ResearchStore::open(root.path().join("research.sqlite3")).unwrap();
@@ -422,6 +427,10 @@ fn real_project_restore_relink_and_historical_export() {
     assert!(!restored.path().join("history-search.sqlite3").exists());
     assert!(!restored.path().join("project-search.sqlite3").exists());
     let restored_worker = Worker::new(restored.path());
+    assert_eq!(
+        restored_worker.snapshot().report.unwrap()["qc"]["composition"],
+        first["qc"]["composition"]
+    );
     let restored_scope = restored_worker.snapshot().project_key;
     assert!(crate::browse::history(&restored_worker, &scope, &Default::default()).is_err());
     let indexed = crate::browse::history(
@@ -548,4 +557,7 @@ with np.load(sys.argv[4], allow_pickle=False) as original_qc, np.load(sys.argv[5
     assert_eq!(rows.items[0].id, restored_scope);
     assert_eq!(rows.items[0].history_count, 2);
     assert_eq!(rows.items[0].selected_id.as_deref(), Some(id));
+    if let Some(destination) = std::env::var_os("CAUSALMED_KANG_QC_PACKAGE") {
+        save(stage.path(), Path::new(&destination)).unwrap();
+    }
 }

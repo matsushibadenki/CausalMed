@@ -55,6 +55,14 @@ def backed_matrix(node):
 _NULLABLE_INDEX_ENCODINGS = ('nullable-integer', 'nullable-boolean', 'nullable-string-array')
 
 
+class ReferencedCategory(dict):
+    """AnnData dataframe 0.1 stores codes and the dictionary in separate datasets."""
+    def __init__(self, codes):
+        categories = codes.parent[codes.attrs['categories']]
+        super().__init__(codes=codes, categories=categories)
+        self.attrs = {'encoding-type': 'categorical', 'ordered': categories.attrs.get('ordered', False)}
+
+
 class H5Frame:
     """Minimal read-only annotation frame; never retain decoded column payloads."""
     def __init__(self, group):
@@ -62,10 +70,11 @@ class H5Frame:
         self.group = group
         self.validated_categories = set()
         key = self.index_key = group.attrs['_index']
-        self.index_node = group[key]
+        self.reference_categories = group.attrs.get('encoding-version') == '0.1.0'
+        self.index_node = self.column_node(key)
         import h5py
         index_data = self.index_node
-        if isinstance(index_data, h5py.Group):
+        if isinstance(index_data, (h5py.Group, ReferencedCategory)):
             encoding = index_data.attrs.get('encoding-type', '')
             if encoding == 'categorical':
                 index_data = index_data.get('codes')
@@ -80,16 +89,30 @@ class H5Frame:
         if not self.columns.is_unique or key in self.columns:
             raise ValueError('invalid_h5ad')
 
-    @cached_property
-    def index(self):
-        import pandas as pd
-        from anndata.io import read_elem
+    def column_node(self, key):
         import h5py
-        node = self.index_node
+        node = self.group[key]
+        if self.reference_categories and isinstance(node, h5py.Dataset) and 'categories' in node.attrs:
+            return ReferencedCategory(node)
+        return node
+
+    def read_column(self, key):
+        import h5py
+        from anndata.io import read_elem
+        node = self.column_node(key)
+        if isinstance(node, ReferencedCategory):
+            import pandas as pd
+            labels = read_elem(node['categories'])
+            return pd.Categorical.from_codes(node['codes'][:], labels, ordered=bool(node.attrs['ordered']))
         values = (read_bounded_vlen(node, slice(None))
                   if isinstance(node, h5py.Dataset) and node.ndim == 1 and is_vlen_string(node.dtype)
                   else read_elem(node))
-        return pd.Index(values, name=None if self.index_key == '_index' else self.index_key)
+        return values
+
+    @cached_property
+    def index(self):
+        import pandas as pd
+        return pd.Index(self.read_column(self.index_key), name=None if self.index_key == '_index' else self.index_key)
 
     def __len__(self):
         return self.length
@@ -101,18 +124,13 @@ class H5Frame:
         return key in self.columns
 
     def is_categorical(self, key):
-        return self.group[key].attrs.get('encoding-type') == 'categorical'
+        return self.column_node(key).attrs.get('encoding-type') == 'categorical'
 
     def __getitem__(self, key):
         import pandas as pd
-        from anndata.io import read_elem
         if key not in self:
             raise KeyError(key)
-        import h5py
-        node = self.group[key]
-        values = (read_bounded_vlen(node, slice(None))
-                  if isinstance(node, h5py.Dataset) and node.ndim == 1 and is_vlen_string(node.dtype)
-                  else read_elem(node))
+        values = self.read_column(key)
         if getattr(values, 'ndim', 1) != 1 or len(values) != len(self.index):
             raise ValueError('invalid_h5ad')
         return pd.Series(values, index=self.index, name=key, copy=False)
@@ -177,13 +195,13 @@ class CategoryDictionary:
         return len(self.values)
 
     def __getitem__(self, selection):
+        values = read_annotation_values(self.values, selection)
+        return self._nullable_values(values, self.mask[selection]) if self.mask is not None else values
+
+    def _nullable_values(self, values, mask):
         import numpy as np
         import pandas as pd
 
-        values = read_annotation_values(self.values, selection)
-        if self.mask is None:
-            return values
-        mask = self.mask[selection]
         if np.any(mask):
             raise ValueError('invalid_h5ad')
         if self.encoding == 'nullable-string-array':
@@ -216,7 +234,7 @@ class CategoryDictionary:
             decoder.decode(b'', final=True)
         return labels
 
-    def blocks(self, *, raw_text=False):
+    def blocks(self, *, raw_text=False, adaptive=False):
         step = string_block_rows(self.dtype, 8192)
         if not raw_text:
             for start in range(0, len(self), step):
@@ -236,15 +254,19 @@ class CategoryDictionary:
             except ValueError as error:
                 if str(error) != 'vlen_budget_exceeded' or stop - start == 1:
                     raise
-                step = batch = max(1, (stop - start) // 2)
+                batch = max(1, (stop - start) // 2)
+                if not adaptive:
+                    step = batch
                 continue
-            largest = max(largest, max(len(label) + 1 for label in values))
+            block_max = max(len(label) + 1 for label in values)
+            largest = block_max if adaptive else max(largest, block_max)
             yield start, values
             del values
+            batch_limit = min(step, 2 * (stop - start)) if adaptive else step
+            batch = min(batch_limit, max(1, budget // largest))
             start = stop
-            batch = min(step, max(1, budget // largest))
 
-    def _validate_vlen_labels(self):
+    def _validate_vlen_labels(self, write_block=None, *, adaptive=False):
         from contextlib import closing
         from hashlib import sha256
         import sqlite3
@@ -259,7 +281,7 @@ class CategoryDictionary:
             )
             database.execute('CREATE TABLE short_labels (label BLOB PRIMARY KEY) WITHOUT ROWID')
             buffer = memoryview(bytearray(CATEGORY_LABEL_CHUNK_BYTES))
-            for _, block in _bounded_annotation_blocks(self.blocks(raw_text=True)):
+            for start, block in _bounded_annotation_blocks(self.blocks(raw_text=True, adaptive=adaptive)):
                 for label in block:
                     if len(label) <= CATEGORY_LABEL_CHUNK_BYTES:
                         inserted = database.execute(
@@ -294,11 +316,40 @@ class CategoryDictionary:
                         database.execute('INSERT INTO labels VALUES (?,?,?)', (digest, len(view), offset))
                     del view
                     matches.close()
+                if write_block is not None and not duplicate:
+                    write_block(start, block)
                 # The loop variable otherwise pins the final native buffer.
                 if len(block):
                     del label
                 del block
         if duplicate:
+            raise ValueError('invalid_h5ad')
+
+    def validate_fixed_blocks(self, block_rows, write_block, *, write_mask=None):
+        """Validate fixed-width keys while supplying each original block to export."""
+        import h5py
+        import numpy as np
+
+        encoding = h5py.check_string_dtype(self.dtype).encoding if self.text else None
+
+        def keys():
+            for start in range(0, len(self), block_rows):
+                selection = slice(start, start + block_rows)
+                values = self.values[selection]
+                mask = self.mask[selection] if self.mask is not None else None
+                if encoding is not None:
+                    decoded = (value.decode(encoding) for value in values)
+                    if mask is not None:
+                        decoded = self._nullable_values(np.array(list(decoded), dtype=object), mask)
+                    yield decoded
+                else:
+                    decoded = self._nullable_values(values, mask) if mask is not None else values
+                    yield _numeric_category_keys(np.asarray(decoded, dtype=self.dtype))
+                write_block(start, values)
+                if write_mask is not None:
+                    write_mask(start, mask)
+
+        if _distinct_labels(keys()) != len(self):
             raise ValueError('invalid_h5ad')
 
     def validate(self):
@@ -415,7 +466,7 @@ def iter_annotation_column(frame, key, block_rows=8192, *, include_index=True):
         return
     if key not in frame:
         raise KeyError(key)
-    yield from _iter_h5_column(frame, frame.group[key], key, block_rows, include_index)
+    yield from _iter_h5_column(frame, frame.column_node(key), key, block_rows, include_index)
 
 
 def _iter_h5_column(frame, node, key, block_rows, include_index):
@@ -518,6 +569,19 @@ def categorical_columns(frame):
             yield key
 
 
+def check_referenced_donor_ids(frame, column, saved):
+    """Older workers could archive dataframe 0.1 category codes as donor names."""
+    import numpy as np
+
+    if not (isinstance(frame, H5Frame) and frame.reference_categories and column in frame
+            and isinstance(frame.column_node(column), ReferencedCategory)):
+        return
+    for start, block in iter_annotation_column(frame, column, include_index=False):
+        labels = block.astype('string').fillna('').to_numpy(dtype=str)
+        if not np.array_equal(labels, saved[start:start + len(block)]):
+            raise ValueError('selection_changed')
+
+
 def configure_legacy_categories(obs, var, handle, *, exporting=False):
     """Associate pre-0.7 code fields with their matching uns dictionary."""
     import numpy as np
@@ -611,7 +675,7 @@ def annotation_schema(frame, key, block_rows=8192):
         }
 
     if isinstance(frame, H5Frame) and key in frame and frame.is_categorical(key):
-        node = frame.group[key]
+        node = frame.column_node(key)
         dictionary = projected_category_dictionary(node['categories'])
         if dictionary is not None:
             nullable = False
@@ -659,7 +723,7 @@ def _categorical_code_blocks(frame, key, block_rows):
             for start in range(0, len(frame), block_rows)
         )
     if isinstance(frame, H5Frame) and key in frame and frame.is_categorical(key):
-        node = frame.group[key]
+        node = frame.column_node(key)
         dictionary = projected_category_dictionary(node['categories'])
         if dictionary is not None:
             return dictionary, _validated_category_codes(frame, key, node, dictionary, block_rows)
@@ -809,7 +873,7 @@ def annotation_group(frame, key, block_rows=8192):
         # UTF-8 needs at most four bytes per character. Slice the BLOB to
         # preserve embedded NULs and drop any partial character at the end.
         top = database.execute(
-            'SELECT substr(CAST(label AS BLOB),1,800),count '
+            "SELECT coalesce(substr(CAST(label AS BLOB),1,800), X''),count "
             'FROM counts ORDER BY count DESC,first_row ASC LIMIT 20'
         ).fetchall()
     return {'distinct': distinct, 'missing': missing,
@@ -847,7 +911,7 @@ def iter_frame_index(frame, block_rows=8192):
                 start, min(start + block_rows, len(frame)), lambda a, b: read_annotation_values(node, slice(a, b))
             ):
                 yield offset, pd.Series(values, copy=False)
-    elif isinstance(node, h5py.Group) and _supports_grouped_index(node):
+    elif isinstance(node, (h5py.Group, ReferencedCategory)) and _supports_grouped_index(node):
         yield from _iter_h5_column(frame, node, frame.index_key, block_rows, False)
     else:
         for start in range(0, len(frame), block_rows):
@@ -997,7 +1061,7 @@ def frame_id_stats(frame, *, measure_width=False):
         dtype = frame.dtype(frame.index_key)
     elif isinstance(frame, H5Frame) and isinstance(frame.index_node, h5py.Dataset) and frame.index_node.ndim == 1:
         dtype = frame.index_node.dtype
-    elif isinstance(frame, H5Frame) and isinstance(frame.index_node, h5py.Group):
+    elif isinstance(frame, H5Frame) and isinstance(frame.index_node, (h5py.Group, ReferencedCategory)):
         node = frame.index_node
         if node.attrs.get('encoding-type') == 'categorical':
             dictionary = projected_category_dictionary(node['categories'])

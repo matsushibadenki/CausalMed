@@ -10,13 +10,13 @@ if 'iter_annotation_column' not in globals():
 
 def qc_options(options=None):
     defaults = {'matrix': 'X', 'geneColumn': '_index', 'mitoPrefix': 'MT-',
-                'donorColumn': '', 'minGenes': 200, 'maxGenes': 6000,
+                'donorColumn': '', 'cellTypeColumn': '', 'minGenes': 200, 'maxGenes': 6000,
                 'minCounts': 0, 'maxCounts': None, 'maxMitoPct': 20}
     options = options or {}
     if not isinstance(options, dict) or set(options) - set(defaults):
         raise ValueError('invalid_qc_options')
     result = {**defaults, **options}
-    for key in ('matrix', 'geneColumn', 'mitoPrefix', 'donorColumn'):
+    for key in ('matrix', 'geneColumn', 'mitoPrefix', 'donorColumn', 'cellTypeColumn'):
         if not isinstance(result[key], str) or len(result[key]) > 200:
             raise ValueError('invalid_qc_options')
     if not result['mitoPrefix'].strip():
@@ -34,7 +34,70 @@ def qc_options(options=None):
     for low, high in (('minGenes', 'maxGenes'), ('minCounts', 'maxCounts')):
         if result[high] is not None and result[low] > result[high]:
             raise ValueError('invalid_qc_options')
+    if not result['cellTypeColumn']:
+        del result['cellTypeColumn']  # Preserve the existing option set for ordinary QC.
+    elif result['cellTypeColumn'] == result['donorColumn']:
+        raise ValueError('invalid_qc_options')
     return result
+
+
+def retained_composition(frame, donor, type_column, passed):
+    """Count retained annotations within the file or each mapped donor."""
+    import pandas as pd
+    by_donor = bool(donor['column'])
+    if by_donor and not donor['inventoryComplete']:
+        return {'status': 'donor_limit'}
+
+    def labels(column):
+        # Columns may split at different offsets under the variable-length byte budget.
+        for start, block in iter_annotation_column(frame, column, include_index=False):
+            keep = passed[start:start + len(block)]
+            if not keep.any():
+                continue
+            selected = block.iloc[keep]
+            if isinstance(selected.dtype, pd.CategoricalDtype):
+                dictionary = selected.cat.categories.astype('string')
+                for code in selected.cat.codes:
+                    yield dictionary[code] if code >= 0 else None
+            else:
+                yield from selected.astype('string')
+
+    groups = [g for g in donor['groups'] if g['retained']]
+    counts = {g['label']: {} for g in groups} if by_donor else {None: {}}
+    missing = dict.fromkeys(counts, 0)
+    types = set()
+    annotations = labels(type_column)
+    pairs = (zip(labels(donor['column']), annotations, strict=True) if by_donor
+             else ((None, label) for label in annotations))
+    for identity, label in pairs:
+        if by_donor and (not isinstance(identity, str) or not identity.strip()):
+            continue
+        if not isinstance(label, str) or not label.strip():
+            missing[identity] += 1
+            continue
+        if len(label) > 200 or len(label.encode('utf-8')) > 200:
+            return {'status': 'type_limit'}
+        types.add(label)
+        if len(types) > 64:
+            return {'status': 'type_limit'}
+        cells = counts[identity]
+        cells[label] = cells.get(label, 0) + 1
+    types = sorted(types)
+    if not by_donor:
+        values = [counts[None][label] for label in types]
+        retained = int(passed.sum())
+        if sum(values) + missing[None] != retained:
+            raise ValueError('invalid_h5ad')
+        return {'status': 'sample', 'types': types, 'counts': values,
+                'retained': retained, 'missing': missing[None]}
+    rows = []
+    for group in groups:
+        key = group['label']
+        values = [counts[key].get(label, 0) for label in types]
+        if sum(values) + missing[key] != group['retained']:
+            raise ValueError('invalid_h5ad')
+        rows.append({'donor': key, 'retained': group['retained'], 'counts': values, 'missing': missing[key]})
+    return {'status': 'complete', 'types': types, 'rows': rows, 'missingDonor': donor['missingRetained']}
 
 
 def _histogram(values, cutoff_min=None, cutoff_max=None, log=False, included=None):
@@ -240,18 +303,13 @@ def accumulate_qc_block(block, occupied, row_origin, mito_columns, totals, detec
             mito_totals[target] += np.asarray(part[:, mito_columns].sum(axis=1, dtype=np.float64)).ravel()
 
 
-def quality_control(data, options, progress=lambda percent, phase: None, selection_callback=None, *, stream_selection=False, cell_id_width=None):
-    import numpy as np
-    from scipy import sparse
-    o = qc_options(options)
-    if o['donorColumn'] and o['donorColumn'] not in data.obs:
-        raise ValueError('invalid_donor_column')
-    if o['matrix'] == 'X':
+def expression_matrix(data, key):
+    if key == 'X':
         matrix, var = data.X, data.var
-    elif o['matrix'] == 'raw' and data.raw is not None:
+    elif key == 'raw' and data.raw is not None:
         matrix, var = data.raw.X, data.raw.var
-    elif o['matrix'].startswith('layer:') and o['matrix'][6:] in data.layers:
-        matrix, var = data.layers[o['matrix'][6:]], data.var
+    elif key.startswith('layer:') and key[6:] in data.layers:
+        matrix, var = data.layers[key[6:]], data.var
     else:
         raise ValueError('invalid_matrix')
     if matrix is None:
@@ -259,6 +317,19 @@ def quality_control(data, options, progress=lambda percent, phase: None, selecti
     n, g = matrix.shape
     if n != data.n_obs or g != len(var):
         raise ValueError('invalid_matrix')
+    return matrix, var
+
+
+def quality_control(data, options, progress=lambda percent, phase: None, selection_callback=None, *, stream_selection=False, cell_id_width=None):
+    import numpy as np
+    from scipy import sparse
+    o = qc_options(options)
+    if o['donorColumn'] and o['donorColumn'] not in data.obs:
+        raise ValueError('invalid_donor_column')
+    if o.get('cellTypeColumn') and o['cellTypeColumn'] not in data.obs:
+        raise ValueError('invalid_qc_options')
+    matrix, var = expression_matrix(data, o['matrix'])
+    n, g = matrix.shape
     mito = mitochondrial_mask(var, o['geneColumn'], o['mitoPrefix'])
     available_mito = bool(mito.any())
     totals = scratch_vector(n, np.float64)
@@ -343,6 +414,14 @@ def quality_control(data, options, progress=lambda percent, phase: None, selecti
     if o['donorColumn']:
         summary, donor_width = _donor_summary(data.obs, o['donorColumn'], passed, valid, 8192)
         donor.update(summary)
+    composition = {}
+    if valid and o.get('cellTypeColumn'):
+        try:
+            composition['composition'] = retained_composition(data.obs, donor, o['cellTypeColumn'], passed)
+        except ValueError as error:
+            if str(error) != 'vlen_budget_exceeded':
+                raise
+            composition['composition'] = {'status': 'type_limit'}
     if valid and selection_callback is not None:
         def missing_mito_blocks():
             for start in range(0, n, 8192):
@@ -397,7 +476,7 @@ def quality_control(data, options, progress=lambda percent, phase: None, selecti
             'cells': n, 'retained': int(passed.sum()) if valid else None,
             'excluded': int(n - passed.sum()) if valid else None,
             'zeroCells': failures.get('zeroCounts'), 'failures': failures, 'metrics': metrics,
-            'donor': donor, 'filterAppliedToFile': False}
+            'donor': donor, 'filterAppliedToFile': False, **composition}
 
 
 class QcArray:
