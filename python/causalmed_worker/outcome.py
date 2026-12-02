@@ -4,7 +4,11 @@ import json
 from pathlib import Path
 
 if 'open_research_h5ad' not in globals():
-    from causalmed_worker.backed import open_research_h5ad, iter_frame_index, iter_annotation_column, index_matches, check_referenced_donor_ids
+    from causalmed_worker.backed import open_research_h5ad, iter_frame_index, iter_annotation_column
+
+
+if 'outcome_selection_arrays' not in globals():
+    from causalmed_worker.selection import file_digest, selection_manifest, outcome_selection_arrays
 
 
 if 'expression_matrix' not in globals():
@@ -52,13 +56,6 @@ def match_feature_space(frame, column, target, row):
 
 
 def inspect_outcome(context, context_sha, jobs, progress=lambda p, s: None):
-    import numpy as np
-    from scipy import sparse
-    if 'load_selection' not in globals():
-        from causalmed_worker.selection import load_selection, file_digest
-    else:
-        load_selection = globals()['load_selection']
-        file_digest = globals()['file_digest']
     # Bound progress traffic even for millions of rows.
     send_progress = progress
     last_percent = [-1]
@@ -66,86 +63,94 @@ def inspect_outcome(context, context_sha, jobs, progress=lambda p, s: None):
         if percent != last_percent[0]:
             last_percent[0] = percent
             send_progress(percent, phase)
-    results = []
-    for index, source in enumerate(context['inputs']):
-        obs = source['cohort']['observation']
-        row = dict(sourceSha256=source['sourceSha256'], qcId=obs['qcId'], matrix='', featureCount=0,
-                   featureSpaceSha256=None, matchedFeatures=0, retained=obs['retained'],
-                   missingDonorCells=obs['missingRetained'], issues=[], donors=[])
-        data = None
-        try:
-            job = jobs[index]
-            if job.get('issue'):
-                raise ValueError(job['issue'])
-            progress(int(index * 95 / max(len(jobs), 1)), 'checksum')
-            path = Path(job['path'])
-            try:
-                before = path.stat()
-                if not path.is_file() or file_digest(path) != source['sourceSha256']:
-                    raise ValueError('file_changed')
-            except OSError:
-                raise ValueError('file_changed') from None
-            try:
-                manifest, arrays = load_selection(job['selectionDir'], job['selection'])
-            except OSError:
-                raise ValueError('selection_changed') from None
-            if manifest['analysisId'] != obs['qcId'] or manifest['source']['sha256'] != source['sourceSha256'] or job['selection']['manifestSha256'] != obs['manifestSha256']:
-                raise ValueError('selection_changed')
-            data = open_research_h5ad(path)
-            if not index_matches(data.obs, arrays['cell_id']):
-                raise ValueError('selection_changed')
-            check_referenced_donor_ids(data.obs, manifest['qc']['options']['donorColumn'], arrays['donor_id'])
-            key = manifest['qc']['options']['matrix']
-            row['matrix'] = key
-            try:
-                matrix, var = expression_matrix(data, key)
-            except ValueError:
-                raise ValueError('matrix_unavailable') from None
-            column = context['spec']['featureColumn']
-            feature_position = match_feature_space(var, column, context['spec']['featureId'], row)
-            kept = np.asarray(arrays['retained'], dtype=bool)
-            if int(kept.sum()) != obs['retained'] or int((kept & arrays['donor_missing']).sum()) != obs['missingRetained']:
-                raise ValueError('selection_changed')
-            if not kept.any():
-                raise ValueError('empty_cohort')
-            if obs['missingRetained']:
-                raise ValueError('missing_donors')
-            labels = arrays['donor_id']
-            sums, counts = {}, {}
-            for start in range(0, data.n_obs, 8192):
-                end = min(start + 8192, data.n_obs)
-                mask = kept[start:end]
-                if not mask.any():
-                    continue
-                values = matrix[start:end, feature_position:feature_position + 1]
-                values = values.toarray() if sparse.issparse(values) else np.asarray(values)
-                values = values.reshape(-1)[mask].astype(np.float64)
-                totals = arrays['total_counts'][start:end][mask]
-                if not np.isfinite(totals).all() or (totals <= 0).any():
-                    raise ValueError('invalid_library')
-                if not np.isfinite(values).all() or (values < 0).any() or not np.equal(values, np.floor(values)).all() or (values > totals + 1e-6).any():
-                    raise ValueError('invalid_expression')
-                normalized = np.log1p(values / totals * 10000)
-                current = labels[start:end][mask]
-                for label in np.unique(current):
-                    selected = current == label
-                    sums[str(label)] = sums.get(str(label), 0.) + float(normalized[selected].sum())
-                    counts[str(label)] = counts.get(str(label), 0) + int(selected.sum())
-                progress(int((index + end / max(data.n_obs, 1)) * 95 / max(len(jobs), 1)), 'expression')
-            expected = {d['label']: d['retained'] for d in obs['donors'] if d['retained'] > 0}
-            if counts != expected:
-                raise ValueError('selection_changed')
-            after = path.stat()
-            if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
-                raise ValueError('file_changed')
-            row['donors'] = [dict(label=label, cells=counts[label], mean=sums[label]/counts[label]) for label in sorted(counts)]
-        except (OSError, KeyError, ValueError, TypeError) as error:
-            allowed = {'file_changed', 'selection_changed', 'feature_missing', 'feature_ambiguous', 'feature_space_invalid', 'empty_cohort', 'missing_donors', 'invalid_library', 'invalid_expression', 'matrix_unavailable'}
-            code = str(error)
-            row['issues'] = [code if code in allowed else 'matrix_unavailable']
-            row['donors'] = []
-        finally:
-            if data is not None:
-                data.file.close()
-        results.append(row)
+    results = [_inspect_source(context['spec'], source, jobs[index], index, len(jobs), progress)
+               for index, source in enumerate(context['inputs'])]
     return dict(version=1, contextSha256=context_sha, inputs=results)
+
+
+def _inspect_source(spec, source, job, index, input_count, progress):
+    import numpy as np
+    from scipy import sparse
+
+    obs = source['cohort']['observation']
+    row = dict(sourceSha256=source['sourceSha256'], qcId=obs['qcId'], matrix='', featureCount=0,
+               featureSpaceSha256=None, matchedFeatures=0, retained=obs['retained'],
+               missingDonorCells=obs['missingRetained'], issues=[], donors=[])
+    data = None
+    try:
+        if job.get('issue'):
+            raise ValueError(job['issue'])
+        progress(int(index * 95 / max(input_count, 1)), 'checksum')
+        path = Path(job['path'])
+        try:
+            before = path.stat()
+            if not path.is_file() or file_digest(path) != source['sourceSha256']:
+                raise ValueError('file_changed')
+        except OSError:
+            raise ValueError('file_changed') from None
+        try:
+            manifest = selection_manifest(job['selectionDir'], job['selection'])
+        except OSError:
+            raise ValueError('selection_changed') from None
+        if manifest['analysisId'] != obs['qcId'] or manifest['source']['sha256'] != source['sourceSha256'] or job['selection']['manifestSha256'] != obs['manifestSha256']:
+            raise ValueError('selection_changed')
+        expected = {d['label']: d['retained'] for d in obs['donors'] if d['retained'] > 0}
+        donor_labels = tuple(expected)
+        data = open_research_h5ad(path)
+        try:
+            arrays, missing = outcome_selection_arrays(job['selectionDir'], manifest, data.obs, donor_labels)
+        except OSError:
+            raise ValueError('selection_changed') from None
+        key = manifest['qc']['options']['matrix']
+        row['matrix'] = key
+        try:
+            matrix, var = expression_matrix(data, key)
+        except ValueError:
+            raise ValueError('matrix_unavailable') from None
+        column = spec['featureColumn']
+        feature_position = match_feature_space(var, column, spec['featureId'], row)
+        kept = np.asarray(arrays['retained'], dtype=bool)
+        if manifest['qc']['retained'] != obs['retained'] or missing != obs['missingRetained']:
+            raise ValueError('selection_changed')
+        if not obs['retained']:
+            raise ValueError('empty_cohort')
+        if obs['missingRetained']:
+            raise ValueError('missing_donors')
+        sums, counts = {}, {}
+        for start in range(0, data.n_obs, 8192):
+            end = min(start + 8192, data.n_obs)
+            mask = kept[start:end]
+            if not mask.any():
+                continue
+            values = matrix[start:end, feature_position:feature_position + 1]
+            values = values.toarray() if sparse.issparse(values) else np.asarray(values)
+            values = values.reshape(-1)[mask].astype(np.float64)
+            totals = arrays['total_counts'][start:end][mask]
+            if not np.isfinite(totals).all() or (totals <= 0).any():
+                raise ValueError('invalid_library')
+            if not np.isfinite(values).all() or (values < 0).any() or not np.equal(values, np.floor(values)).all() or (values > totals + 1e-6).any():
+                raise ValueError('invalid_expression')
+            normalized = np.log1p(values / totals * 10000)
+            current = arrays['donor_codes'][start:end][mask]
+            for code in np.unique(current):
+                selected = current == code
+                # The final census check rejects uncaptured donors after all expression checks.
+                label = donor_labels[int(code) - 1] if code else None
+                sums[label] = sums.get(label, 0.) + float(normalized[selected].sum())
+                counts[label] = counts.get(label, 0) + int(selected.sum())
+            progress(int((index + end / max(data.n_obs, 1)) * 95 / max(input_count, 1)), 'expression')
+        if counts != expected:
+            raise ValueError('selection_changed')
+        after = path.stat()
+        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+            raise ValueError('file_changed')
+        row['donors'] = [dict(label=label, cells=counts[label], mean=sums[label]/counts[label]) for label in sorted(counts)]
+    except (OSError, KeyError, ValueError, TypeError) as error:
+        allowed = {'file_changed', 'selection_changed', 'feature_missing', 'feature_ambiguous', 'feature_space_invalid', 'empty_cohort', 'missing_donors', 'invalid_library', 'invalid_expression', 'matrix_unavailable'}
+        code = str(error)
+        row['issues'] = [code if code in allowed else 'matrix_unavailable']
+        row['donors'] = []
+    finally:
+        if data is not None:
+            data.file.close()
+    return row

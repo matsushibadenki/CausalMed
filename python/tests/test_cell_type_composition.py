@@ -49,6 +49,43 @@ class CompositionTests(unittest.TestCase):
             self.assertEqual(blank['missingDonor'], 1)
             self.assertEqual(comparison['composition']['right']['rows'][0]['counts'], [1])
 
+    def test_mixed_or_incomplete_histories_keep_each_side_and_its_provenance(self):
+        from causalmed_worker.selection import compare_selections
+
+        kinds = (('complete', {'donorColumn':'donor', 'cellTypeColumn':'label'}),
+                 ('sample', {'cellTypeColumn':'label'}), ('absent', {}),
+                 ('type_limit', {'cellTypeColumn':'over_limit'}),
+                 ('donor_limit', {'donorColumn':'over_limit', 'cellTypeColumn':'label'}))
+        with tempfile.TemporaryDirectory() as root:
+            records = {}
+            for kind, options in kinds:
+                path = Path(root) / f'{kind}.h5ad'
+                cells = pd.DataFrame({'donor':['D']*65, 'label':['L']*65,
+                                      'over_limit':[str(i) for i in range(65)]},
+                                     index=[f'{kind}-{i}' for i in range(65)])
+                ad.AnnData(np.ones((65,1), dtype=int), obs=cells).write_h5ad(path)
+                run = Path(root) / kind
+                report = inspect(path, options=dict(options,minGenes=1), artifact_dir=run)
+                records[kind] = (run, report)
+            for first, second in [('sample','complete'), ('complete','sample'), ('absent','sample'),
+                                  ('complete','absent'), ('sample','donor_limit'), ('type_limit','complete')]:
+                with self.subTest(first=first, second=second):
+                    a, left = records[first]
+                    b, right = records[second]
+                    result = compare_selections(a,left['selection'],b,right['selection'])
+                    self.assertFalse(result['comparable'])
+                    self.assertNotIn('composition',result)
+                    self.assertNotIn('sampleCompositions',result)
+                    for side, kind, report in [('left',first,left),('right',second,right)]:
+                        if kind == 'absent':
+                            self.assertNotIn(side,result['annotationSummaries'])
+                            continue
+                        expected = dict(report['qc']['composition'],
+                                        column=report['qc']['options']['cellTypeColumn'],
+                                        manifestSha256=report['selection']['manifestSha256'])
+                        self.assertEqual(expected['status'],kind)
+                        self.assertEqual(result['annotationSummaries'][side],expected)
+
     def test_inventory_bounds_and_old_options(self):
         self.assertEqual(self.summarize(['a']*65, list(map(str,range(65))), [True]*65), {'status':'type_limit'})
         self.assertEqual(self.summarize(['a'], ['あ'*67], [True]), {'status':'type_limit'})

@@ -569,14 +569,21 @@ def categorical_columns(frame):
             yield key
 
 
-def check_referenced_donor_ids(frame, column, saved):
+def referenced_donor_blocks(frame, column):
     """Older workers could archive dataframe 0.1 category codes as donor names."""
+    if (isinstance(frame, H5Frame) and frame.reference_categories and column in frame
+            and isinstance(frame.column_node(column), ReferencedCategory)):
+        return iter_annotation_column(frame, column, include_index=False)
+    return None
+
+
+def check_referenced_donor_ids(frame, column, saved):
     import numpy as np
 
-    if not (isinstance(frame, H5Frame) and frame.reference_categories and column in frame
-            and isinstance(frame.column_node(column), ReferencedCategory)):
+    reference = referenced_donor_blocks(frame, column)
+    if reference is None:
         return
-    for start, block in iter_annotation_column(frame, column, include_index=False):
+    for start, block in reference:
         labels = block.astype('string').fillna('').to_numpy(dtype=str)
         if not np.array_equal(labels, saved[start:start + len(block)]):
             raise ValueError('selection_changed')
@@ -1082,9 +1089,21 @@ def frame_id_stats(frame, *, measure_width=False):
     return int(frame.index.duplicated().sum()), None
 
 
-def index_matches(frame, expected, rows=None, block_rows=8192):
+def index_text_values(block, saved_dtype):
     import numpy as np
     import pandas as pd
+
+    if isinstance(block.dtype, pd.CategoricalDtype):
+        # Preserve the saved conversion for integer categories with missing codes.
+        width = text_block_width(block)
+        if width > saved_dtype.itemsize // 4:
+            return None
+        return np.asarray(block, dtype=f'U{max(1, width)}')
+    return np.asarray(block, dtype=str)
+
+
+def index_matches(frame, expected, rows=None, block_rows=8192):
+    import numpy as np
 
     if len(frame) != (len(expected) if rows is None else len(rows)):
         return False
@@ -1092,13 +1111,7 @@ def index_matches(frame, expected, rows=None, block_rows=8192):
         selection = slice(start, start + len(block))
         if rows is not None:
             selection = rows[selection]
-        dtype = str
-        if isinstance(block.dtype, pd.CategoricalDtype):
-            # NumPy may cast integer categories with missing codes through
-            # floats when inferring width. Use the saved NPZ conversion.
-            dtype = expected.dtype
-            if text_block_width(block) > dtype.itemsize // 4:
-                return False
-        if not np.array_equal(np.asarray(block, dtype=dtype), expected[selection]):
+        values = index_text_values(block, expected.dtype)
+        if values is None or not np.array_equal(values, expected[selection]):
             return False
     return True

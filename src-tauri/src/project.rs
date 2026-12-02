@@ -589,6 +589,6 @@ pub fn create(root: &Path, name: &str, minimum_revision: u64) -> Result<tempfile
 }
 
 #[cfg(test)]
-mod tests;
-#[cfg(test)]
 mod switching_tests;
+#[cfg(test)]
+mod tests;

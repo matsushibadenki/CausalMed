@@ -84,6 +84,102 @@ class OutcomeTests(unittest.TestCase):
                 np.testing.assert_allclose([d['mean'] for d in row['donors']],
                                            [values[:2].mean(), values[2:].mean()])
 
+    def test_projected_history_checks_ids_unused_columns_and_retention(self):
+        import json
+        import struct
+        import weakref
+        import zipfile
+        from unittest.mock import patch
+        from causalmed_worker import selection
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, ctx, jobs = self.fixture(root)
+            expected = inspect_outcome(ctx, 'a' * 64, jobs)
+            self.assertEqual(expected['inputs'][0]['issues'], [])
+            archive = root / 'qc' / 'cells.npz'
+            manifest = root / 'qc' / 'manifest.json'
+            with np.load(archive, allow_pickle=False) as saved:
+                arrays = dict(saved)
+            arrays['cell_id'] = arrays['cell_id'].astype('>U128')
+            arrays['donor_id'] = arrays['donor_id'].astype('>U128')
+
+            def publish_receipt():
+                data = json.loads(manifest.read_bytes())
+                data['selectionSha256'] = selection.file_digest(archive)
+                manifest.write_text(json.dumps(data))
+                digest = selection.file_digest(manifest)
+                jobs[0]['selection'].update(manifestSha256=digest, sha256=data['selectionSha256'])
+                ctx['inputs'][0]['cohort']['observation']['manifestSha256'] = digest
+
+            np.savez(archive, **arrays)
+            publish_receipt()
+            with (patch.object(selection, '_QC_READ_BYTES', 64),
+                  patch.object(selection, '_map_qc_member', wraps=selection._map_qc_member) as mapped):
+                self.assertEqual(inspect_outcome(ctx, 'a' * 64, jobs), expected)
+            self.assertEqual({call.args[0][0].name for call in mapped.call_args_list},
+                             {'retained.npy', 'total_counts.npy'})
+
+            previous = []
+
+            def track_maps(*args):
+                self.assertTrue(all(ref() is None for ref in previous))
+                mapped, missing = selection.outcome_selection_arrays(*args)
+                previous[:] = [weakref.ref(column) for column in mapped.values()]
+                return mapped, missing
+
+            repeated = dict(ctx, inputs=ctx['inputs'] * 2)
+            with patch('causalmed_worker.outcome.outcome_selection_arrays', track_maps):
+                self.assertEqual(inspect_outcome(repeated, 'a' * 64, jobs * 2)['inputs'],
+                                 expected['inputs'] * 2)
+            self.assertTrue(all(ref() is None for ref in previous))
+
+            for key, replacement in [('cell_id', 'other'), ('reason_bits', 1), ('source_row', 0),
+                                     ('donor_missing', True), ('donor_id', 'unknown')]:
+                with self.subTest(key=key):
+                    changed = arrays[key].copy()
+                    changed[-1] = replacement
+                    np.savez(archive, **(arrays | {key: changed}))
+                    publish_receipt()
+                    row = inspect_outcome(ctx, 'b' * 64, jobs)['inputs'][0]
+                    self.assertEqual((row['issues'], row['donors']), (['selection_changed'], []))
+
+            # Re-sign the container while leaving a bad member CRC in an unused column.
+            np.savez(archive, **arrays)
+            with zipfile.ZipFile(archive) as zipped:
+                member = zipped.getinfo('detected_genes.npy')
+            with archive.open('r+b') as raw:
+                raw.seek(member.header_offset + 26)
+                name, extra = struct.unpack('<HH', raw.read(4))
+                offset = member.header_offset + 30 + name + extra + member.file_size - 1
+                raw.seek(offset)
+                byte = raw.read(1)[0]
+                raw.seek(offset)
+                raw.write(bytes([byte ^ 1]))
+            publish_receipt()
+            row = inspect_outcome(ctx, 'c' * 64, jobs)['inputs'][0]
+            self.assertEqual((row['issues'], row['donors']), (['selection_changed'], []))
+
+    def test_donor_codes_cover_padding_unicode_unknowns_and_private_spill(self):
+        import io
+        from unittest.mock import patch
+        from causalmed_worker.selection import _outcome_donor_codes
+
+        census = [f'D{i}' for i in range(254)] + [' A ', '漢\0😀']
+        labels = np.array(['漢\0😀', '漢\0😀' + '\0' * 50 + '末', ' A ', '', 'D0'] * 15,
+                          dtype='>U80')
+        for order in ('<', '>'):
+            stored = labels.astype(order + 'U80')
+            member = io.BytesIO(stored.tobytes())
+            with patch('causalmed_worker.selection._QC_READ_BYTES', 64):
+                codes = _outcome_donor_codes((member, stored.dtype), len(stored), census, None)
+            self.assertIsInstance(codes, np.memmap)
+            self.assertEqual(codes.dtype, np.uint16)
+            np.testing.assert_array_equal(codes, [256, 0, 255, 0, 1] * 15)
+            self.assertEqual(member.tell(), stored.nbytes)
+        empty = (io.BytesIO(b''), np.dtype('U0'))
+        np.testing.assert_array_equal(_outcome_donor_codes(empty, 3, [], None), [0, 0, 0])
+
     def test_unavailable_source_is_bounded_abstention(self):
         with tempfile.TemporaryDirectory() as tmp:
             _,ctx,_=self.fixture(Path(tmp))

@@ -1,6 +1,6 @@
 # QC archive reads and expression aggregation
 
-The worker validates the existing NPZ and manifest digests, inflates each required NPY member to a private temporary file in 1 MiB buffers and maps it read-only. The archive schema and receipt checksums retain their existing format. Supported NPY 1.0 and 2.0 headers cover the previous NumPy writer and the block writer. Header shape, dtype and payload lengths are checked before decompression. Row order, retained flags and retained count are checked in 8,192-row blocks. Regression coverage regenerates an archive using the previous NumPy writer, verifies all mapped fields and exports it to H5AD.
+For retained H5AD exports and other random-access operations, the worker validates the existing NPZ and manifest digests, inflates each required NPY member to a private temporary file in 1 MiB buffers and maps it read-only. The archive schema and receipt checksums retain their existing format. Supported NPY 1.0 and 2.0 headers cover the previous NumPy writer and the block writer. Header shape, dtype and payload lengths are checked before decompression. Row order, retained flags and retained count are checked in 8,192-row blocks. Regression coverage regenerates an archive using the previous NumPy writer, verifies all mapped fields and exports it to H5AD.
 
 Expression QC packs six exclusion masks into one byte per cell, reuses the mitochondrial sum buffer for percentages, and accumulates histogram bins in blocks. Exact median calculation partitions a private disk-backed scratch array in place. Tests compare histogram counts, boundaries, extrema and median against the previous NumPy calculation. Existing fixtures also cover overlapping reasons, dense and sparse matrices, zero-library rows and donor alignment.
 
@@ -12,3 +12,98 @@ Expression QC packs six exclusion masks into one byte per cell, reuses the mitoc
 Separate processes measured additional high-water RSS around the stated operation. The NPZ probe measures opening arrays before readers traverse them. Touched mapped pages can contribute to RSS. Temporary disk usage grows with the uncompressed arrays, and expression accumulators and export row vectors still scale with cell count.
 
 Public Kang QC retained 24,562 cells and excluded 111. After worker restart, the stored QC exported to ZIP and H5AD. The portable-project integration exported the 12,859-cell mixed cohort again after save, restore and SHA-256 source reconnection. The Python public round trip checked retained row IDs, donor labels, expression values and source integrity. Frontend build and 21 tests, Rust core 23 tests, app compile check and both public Rust integrations passed. Python ran 62 tests with two PBMC-dependent cases skipped.
+
+## Same-source QC history comparison
+
+Comparing two histories from the same H5AD now reads their compressed selections directly. The worker checks both manifest and NPZ digests. It reads cell IDs in chunks of at most 1 MiB and checks row numbers, reason bits and retention masks in groups of 8,192 rows. Every required NPY member still goes through header, payload-length and ZIP checksum validation, including the unused donor IDs and expression metrics. Retained H5AD and cohort exports use read-only mappings for random access.
+
+Legacy NPY 1.0 and 2.0 members can store the same Unicode identifier at different widths or byte orders. The comparison preserves the original row position, embedded nulls, duplicate IDs and zero padding. Regression tests also exercise an ID wider than the read budget, a last-row mismatch and a damaged unused member.
+
+On the public Kang 2018 H5AD, QC runs with minimum detected gene counts of 200 and 400 gave 21,429 cells retained by both, 3,133 retained only at 200, none retained only at 400 and 111 excluded by both. Each transition count matched the previous implementation. In a separate Rust-supervised round trip using minimums of 200 and 300, the restored project compared its histories with the original H5AD disconnected. After SHA-256 relinking, the 24,562-cell historical export matched the original selection and the pre-restore export for expression, cell order, donor labels and feature annotations.
+
+Five fresh worker processes per version were timed on Apple Silicon with the same saved archives and Python environment. Elapsed time includes interpreter startup, checksum verification, comparison and worker exit. Peak RSS is the high-water mark for the whole worker. Scratch writes count only temporary files containing decoded NPZ payloads.
+
+| Paired histories | Median elapsed, before → after | Median peak RSS, before → after | NPZ scratch writes, before → after |
+| --- | ---: | ---: | ---: |
+| Kang 2018, 24,673 cells | 0.827 → 0.784 s | 56.6 → 52.7 MiB | 6.92 → 0 MiB |
+| Synthetic, 262,144 rows | 1.429 → 0.889 s | 193.7 → 61.2 MiB | 207.5 → 0 MiB |
+
+The synthetic selections have 64-character cell-ID fields and 32-character donor-ID fields. They exclude every fifth and seventh row respectively. The wall-time ranges overlap on the smaller real dataset. The larger case showed a reduction across all five runs.
+
+### Repeat the worker measurement
+
+Supply two saved QC history directories from one source. Each contains the report, manifest and NPZ. The probe starts a fresh embedded Python worker per measurement and alternates the order for each repetition. It checks that the returned reports match, including both history identifiers and every transition count.
+
+```sh
+git show fb58a66:python/causalmed_worker/selection.py > /tmp/causalmed-selection-before.py
+.venv/bin/python python/benchmarks/qc_history_compare.py /path/to/first-run /path/to/second-run \
+  --baseline-selection /tmp/causalmed-selection-before.py --repeats 5
+```
+
+## Per-cell QC table export
+
+The QC ZIP writer reads the nine NPY members in source-row order and writes directly to `cells.tsv`. Each block has a 1 MiB decoded payload target and a maximum of 1,024 rows to limit the Python objects used for CSV formatting. An individual Unicode field wider than the read budget uses chunked UTF-32 decoding. Trailing padding is discarded, embedded nulls are preserved, and the formatted row still requires memory proportional to its actual text. ZIP64 supports a table that grows beyond the classic ZIP member limit during export.
+
+Both stored and compressed NPZ files retain their original digest and header checks. Each block checks row order and retention against the saved reason bits. A final count check runs before the validated ZIP is published. A regression fixture verifies duplicate and non-ASCII IDs, quoted tabs and newlines, unknown reason bits, missing mitochondrial fractions, and a late error with an existing destination. The Rust supervisor owns the private staging file throughout the operation.
+
+The public Kang integration exports the same QC history before saving the project and again after restoration with the source disconnected. It compares both ZIP members byte for byte and checks every exported row's ID, donor and retained flag against the H5AD and saved selection. The subsequent checksum relink and retained H5AD export exercise the random-access path separately.
+
+Five fresh workers per version exported each saved history on Apple Silicon. The table gives medians for elapsed time and process peak RSS. The compressed ZIP had the same size in both versions, and the SHA-256 of each decompressed member matched on every run.
+
+| Saved history | Elapsed, before → after | Peak RSS, before → after | Temporary decoded NPZ payload, before → after | ZIP size |
+| --- | ---: | ---: | ---: | ---: |
+| Public Kang 2018, 24,673 cells | 0.571 → 0.395 s | 54.1 → 50.0 MiB | 3.46 → 0 MiB | 335,096 bytes |
+| Synthetic load test, 262,144 rows | 1.633 → 0.817 s | 161.1 → 52.0 MiB | 103.75 → 0 MiB | 1,350,794 bytes |
+
+Temporary payload counts the uncompressed array bytes previously written to disk. It excludes the output ZIP. These measurements cover per-cell QC table export from an existing history.
+
+To repeat the measurement on a saved QC history, reuse the previous local `selection.py` from the preceding benchmark. The export probe checks the contents of both ZIP members on every run. It measures the full worker process and verifies the ZIP afterward.
+
+```sh
+.venv/bin/python python/benchmarks/qc_history_compare.py /path/to/saved-run \
+  --export-table --baseline-selection /tmp/causalmed-selection-before.py --repeats 5
+```
+
+## Single-feature donor observations
+
+The first reduction in scalar outcome inspection limited temporary mappings to three columns containing the retained mask, donor IDs and library totals. The worker compares saved cell IDs against the H5AD in source order. It validates row positions, reason bits, retention and missing donors in blocks, and consumes the two unused metrics to verify their archive integrity. Each cohort releases its mappings before the next source opens. The subsequent donor-code measurements below use this three-column implementation as their baseline.
+
+The saved ID reader takes up to 1 MiB of NPY payload at a time and skips trailing UTF-32 padding during chunked decoding of wider slots. Numeric IDs use the source reader’s original conversion blocks because missing values can change the string representation of neighboring integers. Regression cases cover nullable integers, categorical IDs, byte order, invalid row positions and a damaged unused metric with a fresh archive digest.
+
+The public Kang 2018 check uses the saved 24,562-cell selection and the exact feature ID `ISG15`. The Rust integration compares the eight donor observations to a separate full-matrix calculation, saves and restores the project, moves the original and reconnects it by SHA-256. It requires the complete per-source report to match on reinspection.
+
+Each version ran in ten fresh worker processes per history on Apple Silicon, in two batches of five with alternating version order. The compatibility fixture re-encoded the same 24,673 Kang cell IDs in big-endian 1,024-character NumPy slots and regenerated the saved QC digests. Both histories used the original H5AD. The donor counts, means and feature-space digest matched in every run.
+
+| Saved history | Median worker elapsed, before → after | Median worker peak RSS, before → after | Decoded QC columns written to temporary files, before → after |
+| --- | ---: | ---: | ---: |
+| Original Kang QC history | 1.777 → 1.843 s | 135.9 → 135.1 MiB | 3.46 → 1.34 MiB |
+| Same observations with padded cell-ID slots | 1.811 → 2.521 s | 233.0 → 137.9 MiB | 98.33 → 1.34 MiB |
+
+The worker time includes startup, source checksums, feature matching and matrix reads. End-to-end times varied considerably. The padded case took 1.22–3.34 s before and 1.20–3.80 s after, with a higher median after the change. A separate five-pair measurement isolated QC-array preparation, cell-ID comparison and missing-donor counting with the H5AD already open. Median elapsed time for that phase was 0.167 → 0.137 s on the original history and 0.287 → 0.192 s on the padded history.
+
+To compare two source trees, supply the same H5AD and a saved QC history with a complete donor census. Each repetition alternates which worker runs first. The probe checks equality of the complete observation reports.
+
+```sh
+.venv/bin/python python/benchmarks/outcome_history_read.py /path/to/kang2018.h5ad \
+  /path/to/saved-run ISG15 --baseline-root /path/to/previous-checkout --repeats 5
+```
+
+### Compact donor codes
+
+The worker now reads donor names once from the saved NPZ and assigns an integer to each donor with retained cells in the captured census. The supported 30-donor census uses one byte per cell. Vectors over 1 MiB use a private temporary mapping. Names outside the census receive code zero. Retained cells with this code fail the donor-count check, and a cohort with missing retained donors still reports its missing-donor issue. Excluded cells can carry names outside the census. For H5AD dataframe 0.1 reference dictionaries, the worker also compares each archived name with the source label, including on excluded rows.
+
+The archive reader handles both Unicode byte orders and zero-width fields. When a single slot exceeds the read budget, it consumes the entire slot for ZIP integrity and limits decoded text to the length needed for the census or source comparison. Aggregation uses the original 8,192-row blocks and the same within-donor summation order.
+
+On public Kang 2018, the supervised restore and SHA-256 relink test reproduced the entire per-source report for `ISG15` across eight donors and 24,562 retained cells. The public Heart Cell Atlas 20k file exercises the legacy reference dictionary. Both worker versions returned identical `ACTB` observations for all 14 donors and 16,229 retained cells. An independent calculation using the original matrix row sums and source donor column matched all counts and means (relative tolerance `1e-13`), and the source digest matched the saved receipt. A separate regression altered the archived donor name on an excluded row and verified that the worker rejected the mismatched reference.
+
+The table gives medians from five fresh worker processes per version, alternating the launch order. All three histories used the same Kang H5AD. Each compatibility history expanded one ID column to big-endian 1,024-character slots and refreshed the archive digests. Every per-source report matched the original. Temporary disk counts cover uncompressed QC arrays written to private files. Each new run also used a 24,673-byte donor-code vector in memory.
+
+| Kang QC history | Temporary disk, before → after | Peak RSS, before → after | Elapsed, before → after | Process CPU, before → after |
+| --- | ---: | ---: | ---: | ---: |
+| Original | 1.341 → 0.212 MiB | 132.7 → 131.9 MiB | 8.48 → 10.85 s | 2.48 → 2.85 s |
+| Padded donor IDs | 96.591 → 0.212 MiB | 360.6 → 134.7 MiB | 6.09 → 4.59 s | 2.82 → 2.27 s |
+| Padded cell IDs | 1.341 → 0.212 MiB | 138.5 → 136.9 MiB | 4.82 → 4.15 s | 2.63 → 2.64 s |
+
+The largest peak-memory reduction occurred with padded donor IDs. The median elapsed time on the original history increased. The five elapsed measurements ranged from 7.06 to 12.87 s before and 4.82 to 13.80 s after. Comparisons use measurements from the same pair of worker versions within each workload.
+
+A six-pair in-process check timed QC preparation and donor-reference verification with the source already open. Median elapsed time on the original history was 0.201 s for both versions. With padded donor IDs it was 0.317 → 0.452 s. The new reader assigns the codes during preparation, and expression aggregation then operates on those codes.

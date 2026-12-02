@@ -7,6 +7,7 @@ export type DonorComposition =
   | {status:'complete'; types:string[]; rows:{donor:string; retained:number; counts:number[]; missing:number}[]; missingDonor:number}
   | {status:'sample'; types:string[]; retained:number; counts:number[]; missing:number}
   | {status:'donor_limit'|'type_limit'};
+export type AnnotationSummaries = Partial<Record<'left' | 'right', DonorComposition & { column: string; manifestSha256: string }>>;
 type SampleCompositionSide = Extract<DonorComposition, {status:'sample'}> & {column:string; manifestSha256:string};
 export type CompositionSide = Extract<DonorComposition, {status:'complete'}> & {column:string; manifestSha256:string};
 export type CompositionPair = {left:CompositionSide; right:CompositionSide};
@@ -24,7 +25,7 @@ export type H5adState = {
   runtime:{kind:string;pythonVersion:string|null;anndataVersion:string|null;error:string|null};
   resources:{residentBytes:number;peakResidentBytes:number;cpuMillis:number;samples:number};executionLimits:ResourceLimits|null;resourceSettings:{version:number;revision:number;limits:ResourceLimits};resourceSettingsInvalid:boolean;resourceMonitorSupported:boolean;
   projectKey:string;sourceLinked:boolean;sourceName:string|null;
-  comparison:{leftId:string;rightId:string;comparable:boolean;composition?:CompositionPair;sampleCompositions?:{left:SampleCompositionSide;right:SampleCompositionSide};bothRetained?:number;bothExcluded?:number;removed?:number;added?:number}|null;
+  comparison:{leftId:string;rightId:string;comparable:boolean;composition?:CompositionPair;annotationSummaries?:AnnotationSummaries;sampleCompositions?:{left:SampleCompositionSide;right:SampleCompositionSide};bothRetained?:number;bothExcluded?:number;removed?:number;added?:number}|null;
   id: number; status: string; percent: number; phase: string; elapsedMs: number;
   timeoutSeconds: number; operation:string;lastExport:ExportReceipt|null;canAnalyze:boolean; error: string | null; report: H5adReport | null;
 };

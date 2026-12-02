@@ -218,12 +218,30 @@ class BackedTests(unittest.TestCase):
                             np.asarray(block, dtype=f'U{expected}') for _, block in iter_frame_index(frame)
                         ])
                         self.assertTrue(index_matches(frame, saved))
+                        if len(codes) == 4:
+                            import io
+                            from causalmed_worker.selection import _check_archived_index
+                            # Exercise conversion when each NPZ read contains only one ID.
+                            with patch('causalmed_worker.selection._QC_READ_BYTES', saved.itemsize):
+                                _check_archived_index(frame, (io.BytesIO(saved.tobytes()), saved.dtype))
                         saved[-1] = 'wrong'
                         self.assertFalse(index_matches(frame, saved))
                         with patch('causalmed_worker.backed.iter_frame_index',
                                    side_effect=AssertionError('expanded categorical rows')):
                             self.assertEqual(frame_id_stats(frame, measure_width=True),
                                              (int(pd.Index(values).duplicated().sum()), expected))
+
+    def test_streamed_id_check_preserves_nullable_integer_conversion_boundary(self):
+        import io
+        from causalmed_worker.selection import _check_archived_index
+
+        frame = pd.DataFrame(index=pd.Index(pd.array([2, None, 1], dtype='Int64')))
+        saved = np.asarray(pd.Series(frame.index), dtype=str)
+        with patch('causalmed_worker.selection._QC_READ_BYTES', saved.itemsize):
+            _check_archived_index(frame, (io.BytesIO(saved.tobytes()), saved.dtype))
+            saved[0] = '2'
+            with self.assertRaisesRegex(ValueError, 'selection_changed'):
+                _check_archived_index(frame, (io.BytesIO(saved.tobytes()), saved.dtype))
 
     def test_string_index_width_reuses_duplicate_scan(self):
         from causalmed_worker.backed import H5Frame, frame_id_stats

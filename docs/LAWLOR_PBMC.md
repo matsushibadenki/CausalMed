@@ -21,6 +21,8 @@ STAMP also profiled human PBMCs after anti-CD3/CD28 exposure and a matched contr
 
 The four STAMP accessions now have reproducible sample-level QC results. [STAMP source verification and sample counts](STAMP_PBMC.md)
 
+A second whole-transcriptome study, GSE163014, also reports 24-hour CD3/CD28 stimulation. Its participants were kidney transplant recipients with subclinical rejection on immunosuppression. The clinical trial's control arm continued standard care. Treating that arm designation as an unstimulated healthy-donor control would confound a comparison with Lawlor. This study was excluded from the healthy-PBMC scored evaluation. [Study design](https://www.frontiersin.org/journals/genetics/articles/10.3389/fgene.2020.610682/full) · [GEO series](https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE163014)
+
 ## Reproduce
 
 From the repository root with the development worker installed, download the two versioned author files. The preparation script verifies both SHA-256 digests before parsing. Allow about 3 GiB of temporary storage on the output volume for the sparse R matrix. The RDS parser is an optional recipe dependency and is independent of the packaged app runtime.

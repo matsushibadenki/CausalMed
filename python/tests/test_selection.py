@@ -125,6 +125,80 @@ class SelectionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'selection_changed'):
                 compare_selections(a_dir,a['selection'],b_dir,b['selection'])
 
+    def test_id_comparison_bounds_reads_and_preserves_unicode_values(self):
+        from unittest.mock import patch
+        from causalmed_worker.selection import _check_cell_ids
+
+        class LimitedStream(io.BytesIO):
+            def read(self, size=-1):
+                if not 0 <= size <= 64:
+                    raise AssertionError(f'unbounded cell ID read: {size}')
+                return super().read(size)
+
+        def field(values, dtype):
+            array = np.array(values, dtype=dtype)
+            return LimitedStream(array.tobytes()), array.dtype
+
+        values = ['細胞😀', 'a\0b', '細胞😀', '']
+        with patch('causalmed_worker.selection._QC_READ_BYTES', 64):
+            for a, b in [('U8','U8'), ('<U8','>U10'), ('>U40','<U44'), ('U44','U40')]:
+                with self.subTest(a=a,b=b):
+                    _check_cell_ids(field(values,a), field(values,b), len(values))
+                    for changed in [['細胞😀','a\0c','細胞😀',''], [*values[:-1], 'x']]:
+                        with self.assertRaisesRegex(ValueError, 'selection_changed'):
+                            _check_cell_ids(field(values,a), field(changed,b), len(values))
+            empty = (LimitedStream(b''), np.dtype('U0'))
+            _check_cell_ids(empty, field(['', ''], '>U44'), 2)
+            with self.assertRaisesRegex(ValueError, 'selection_changed'):
+                _check_cell_ids(field([''], 'U40'), field(['\0'*42+'x'], '>U44'), 1)
+
+    def test_stream_comparison_checks_unused_fields_and_last_row_without_scratch(self):
+        from unittest.mock import patch
+        from causalmed_worker.selection import _compare_same_source
+
+        n = 8193
+        mask = np.arange(n) % 2 == 0
+        arrays = dict(source_row=np.arange(n), cell_id=np.full(n,'同'), retained=mask,
+                      reason_bits=(~mask).astype('>u2'), total_counts=np.zeros(n),
+                      detected_genes=np.zeros(n,dtype=int), mito_percent=np.zeros(n),
+                      donor_id=np.full(n,'D'), donor_missing=np.zeros(n,dtype=bool))
+        manifest = {'source':{'cells':n}, 'qc':{'retained':int(mask.sum())}}
+        with tempfile.TemporaryDirectory() as folder:
+            a,b = (Path(folder)/key for key in ('a','b'))
+            a.mkdir()
+            b.mkdir()
+            np.savez(a/'cells.npz', **arrays)
+            with patch('tempfile.TemporaryFile', side_effect=AssertionError('unexpected scratch file')):
+                other = dict(arrays, cell_id=arrays['cell_id'].astype('>U8'))
+                with zipfile.ZipFile(b/'cells.npz', 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+                    for name, values in other.items():
+                        with archive.open(name + '.npy', 'w') as member:
+                            np.lib.format.write_array(member, values, version=(2, 0), allow_pickle=False)
+                self.assertEqual(_compare_same_source(a,manifest,b,manifest), {
+                    'comparable':True, 'bothRetained':4097, 'bothExcluded':4096, 'added':0, 'removed':0})
+                wrong_count = dict(manifest, qc={'retained':0})
+                with self.assertRaisesRegex(ValueError, 'selection_changed'):
+                    _compare_same_source(a,manifest,b,wrong_count)
+                for name, last in [('source_row',-1),('cell_id','另'),('reason_bits',7),('retained',False)]:
+                    bad = other[name].copy()
+                    bad[-1] = last
+                    np.savez(b/'cells.npz', **dict(other, **{name:bad}))
+                    with self.subTest(field=name), self.assertRaisesRegex(ValueError, 'selection_changed'):
+                        _compare_same_source(a,manifest,b,manifest)
+                np.savez(b/'cells.npz', **dict(other, donor_id=np.zeros(n)))
+                with self.assertRaisesRegex(ValueError, 'selection_changed'):
+                    _compare_same_source(a,manifest,b,manifest)
+                # Damage the last data byte of an unused stored member, leaving its header intact.
+                np.savez(b/'cells.npz', **other)
+                with zipfile.ZipFile(b/'cells.npz') as archive:
+                    with archive.open('donor_id.npy') as member:
+                        offset = archive.fp.tell() + archive.getinfo('donor_id.npy').file_size - 1
+                with (b/'cells.npz').open('r+b') as stream:
+                    stream.seek(offset)
+                    stream.write(b'X')
+                with self.assertRaisesRegex(ValueError, 'selection_changed'):
+                    _compare_same_source(a,manifest,b,manifest)
+
     def test_all_cell_results_and_retained_h5ad_preserve_alignment_and_provenance(self):
         with tempfile.TemporaryDirectory() as directory:
             source = self.make_input(directory); before = file_digest(source)
@@ -166,6 +240,74 @@ class SelectionTests(unittest.TestCase):
             self.assertEqual(list(output.obs[columns['donor_id']]), ['A','B'])
             self.assertEqual(file_digest(source), before)
             self.assertEqual(receipt['sha256'], file_digest(destination))
+
+    def test_qc_zip_streams_legacy_wide_ids_and_keeps_published_files_on_failure(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = self.make_input(root)
+            run = root / 'history'
+            report = inspect(source, options={'donorColumn':'subject', 'minGenes':1}, artifact_dir=run)
+            with np.load(run/'cells.npz', allow_pickle=False) as saved:
+                arrays = dict(saved)
+            long_id = '😀' + '\0' * 34 + '末'
+            arrays['cell_id'] = np.array(['a"\t\r\nb', long_id, long_id, ''], dtype='>U128')
+            arrays['donor_id'] = np.array(['Ω','', 'A\tB','尾'], dtype='<U80')
+            arrays['mito_percent'] = np.array([np.nan, np.inf, -np.inf, -0.0], dtype='>f4')
+            arrays['reason_bits'] = np.array([64, 3, 0, 0], dtype='>u2')
+            arrays['retained'] = arrays['reason_bits'] == 0
+            manifest = json.loads((run/'manifest.json').read_bytes())
+            manifest['qc'].update(retained=2, excluded=2)
+
+            def write_legacy():
+                np.savez(run/'cells.npz', **arrays)
+                manifest['selectionSha256'] = file_digest(run/'cells.npz')
+                (run/'manifest.json').write_text(json.dumps(manifest))
+                return dict(report['selection'], sha256=manifest['selectionSha256'],
+                            manifestSha256=file_digest(run/'manifest.json'), retained=2, excluded=2)
+
+            receipt = write_legacy()
+            output = root / 'table.zip'
+            source.rename(root/'moved.h5ad')
+            with (patch('causalmed_worker.selection._QC_READ_BYTES', 64),
+                  patch('causalmed_worker.selection.map_selection_arrays',
+                        side_effect=AssertionError('unexpected full archive mapping')),
+                  patch('zipfile.ZIP64_LIMIT', 256)):
+                actual = export_selection(source, run, output, receipt, 'export_qc')
+            self.assertEqual((actual['retained'], actual['excluded']), (2, 2))
+            with zipfile.ZipFile(output) as archive:
+                self.assertEqual(archive.getinfo('cells.tsv').extract_version, zipfile.ZIP64_VERSION)
+                self.assertIsNone(archive.testzip())
+                self.assertEqual(json.loads(archive.read('manifest.json')), manifest)
+                rows = list(csv.DictReader(io.StringIO(archive.read('cells.tsv').decode(), newline=''),
+                                           delimiter='\t'))
+            self.assertEqual([r['source_row'] for r in rows], ['0','1','2','3'])
+            self.assertEqual([r['cell_id'] for r in rows], arrays['cell_id'].tolist())
+            self.assertEqual([r['donor_id'] for r in rows], arrays['donor_id'].tolist())
+            self.assertEqual([r['mito_percent'] for r in rows], ['', '', '', '-0.0'])
+            self.assertEqual([r['reason_bits'] for r in rows], ['64','3','0','0'])
+            self.assertEqual([r['zeroCounts'] for r in rows], ['False','True','False','False'])
+            self.assertEqual([r['retained'] for r in rows], ['False','False','True','True'])
+            alias = root/'saved.zip'
+            os.link(run/'cells.npz', alias)
+            with self.assertRaisesRegex(ValueError, 'source_conflict'):
+                export_selection(source, run, alias, receipt, 'export_qc')
+            self.assertEqual(file_digest(alias), receipt['sha256'])
+
+            # A late semantic failure must leave standalone destinations and Rust staging safe.
+            arrays['source_row'][-1] = 1
+            bad = write_legacy()
+            published = file_digest(output)
+            empty = root/'stage.partial'
+            empty.touch()
+            absent = root/'absent.zip'
+            for dest in [output, empty, absent]:
+                with self.assertRaisesRegex(ValueError, 'selection_changed'):
+                    export_selection(source, run, dest, bad, 'export_qc')
+            self.assertEqual(file_digest(output), published)
+            self.assertEqual(empty.stat().st_size, 0)
+            self.assertFalse(absent.exists())
 
     def test_changed_source_or_artifacts_and_original_alias_cannot_be_exported(self):
         with tempfile.TemporaryDirectory() as directory:

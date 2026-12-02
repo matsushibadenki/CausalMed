@@ -322,8 +322,8 @@ print(json.dumps({d: [int((donors == d).sum()), values[donors == d].mean()] for 
         assert_eq!(w.snapshot().status, "completed", "{:?}", w.snapshot().error);
         assert_eq!(w.snapshot().operation, "inspect_outcome");
         assert_eq!(w.snapshot().report, original_report);
-        let out: OutcomeResult =
-            serde_json::from_value(w.snapshot().outcome_report.unwrap()).unwrap();
+        let original_outcome = w.snapshot().outcome_report.unwrap();
+        let out: OutcomeResult = serde_json::from_value(original_outcome.clone()).unwrap();
         assert_eq!(out.inputs[0].donors.len(), 8);
         assert!(out.inputs[0].issues.is_empty());
         // Independent full-matrix reference is confined to this test process.
@@ -390,11 +390,8 @@ print(json.dumps({d: [int((donors == d).sum()), values[donors == d].mean()] for 
         rw.run_outcome(ctx, input);
         assert_eq!(rw.snapshot().status, "completed");
         assert_eq!(
-            rw.snapshot().outcome_report.unwrap()["inputs"][0]["donors"]
-                .as_array()
-                .unwrap()
-                .len(),
-            8
+            rw.snapshot().outcome_report.unwrap()["inputs"],
+            original_outcome["inputs"]
         );
         let bs = ResearchStore::open(b.path().join("research.sqlite3")).unwrap();
         assert!(bs.snapshot().evaluations.is_empty());

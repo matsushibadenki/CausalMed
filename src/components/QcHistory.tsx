@@ -25,6 +25,7 @@ export function QcHistory({locale,job,active,sourceSha256=''}:{locale:Locale;job
  const [a,setA]=useState<HistoryRow|null>(null),[b,setB]=useState<HistoryRow|null>(null),[error,setError]=useState(''),[pending,setPending]=useState(false);
  const left=a?.id??'',right=b?.id??'';
  const comparison=job.comparison?.leftId===left && job.comparison?.rightId===right ? job.comparison : null;
+ const summaries = comparison?.sampleCompositions ?? comparison?.annotationSummaries;
  async function action(command:string,args:Record<string,string|boolean>){setPending(true);setError('');try{await invoke(command,{...args,projectKey:job.projectKey});await refreshH5ad(true);if(command==='set_trash'){setA(null);setB(null);bulk.remove(bulk.scope,[String(args.id)]);}list.reload();}catch(e){setError(String(e));}finally{setPending(false);}}
  async function applyBatch(){const owner=bulk.scope;setPending(true);setError('');setOutcome(null);try{const result=await invoke<BatchResult>('set_trash_batch',{projectKey:job.projectKey,kind:'history',ids:[...bulk.ids],restore:list.query.trash});bulk.remove(owner,result.succeeded);setA(null);setB(null);setOutcome({scope:owner,result});}catch(e){setError(String(e));}finally{await Promise.allSettled([refreshH5ad(true)]);list.reload();setPending(false);}}
  const fields: [keyof QcOptions,keyof typeof t][]=[['matrix','matrix'],['donorColumn','donor'],['cellTypeColumn','cellTypeColumn'],['geneColumn','geneColumn'],['mitoPrefix','mitoPrefix'],['minGenes','minGenes'],['maxGenes','maxGenes'],['minCounts','minCounts'],['maxCounts','maxCounts'],['maxMitoPct','maxMitoPct']];
@@ -41,8 +42,12 @@ export function QcHistory({locale,job,active,sourceSha256=''}:{locale:Locale;job
  {a&&b?<div className="qc-comparison"><table><thead><tr><th>{t.conditions}</th><th>{t.left}</th><th>{t.right}</th></tr></thead><tbody>{fields.map(([key,name])=><tr key={key} className={a.options[key]!==b.options[key]?'qc-changed':''}><th>{t[name]}</th><td>{String(a.options[key]??'—')||'—'}</td><td>{String(b.options[key]??'—')||'—'}</td></tr>)}{(['retained','excluded'] as const).map(key=><tr key={key}><th>{t[key]}</th><td>{a[key].toLocaleString()}</td><td>{b[key].toLocaleString()}</td></tr>)}</tbody></table>
  {comparison?comparison.comparable?<><div className="qc-transition-bar" role="img" aria-label={`${t.bothRetained}: ${comparison.bothRetained}; ${t.removed}: ${comparison.removed}; ${t.added}: ${comparison.added}; ${t.bothExcluded}: ${comparison.bothExcluded}`}>{(['bothRetained','removed','added','bothExcluded'] as const).map(key=><span key={key} className={key} style={{flex:comparison[key]??0}}/>)}</div><div className="qc-transition-grid">{(['bothRetained','removed','added','bothExcluded'] as const).map(key=><div key={key} className={key}><b>{comparison[key]?.toLocaleString()}</b><span>{t[key]}</span></div>)}</div></>:<><p>{t.different}</p>{comparison.composition
  ? <CellTypeReview key={JSON.stringify([job.projectKey,left,right])} locale={locale} projectKey={job.projectKey} pair={comparison.composition} left={a} right={b} disabled={active||pending}/>
- : comparison.sampleCompositions ? <div className="qc-sample-pair">{(['left','right'] as const).map(side => {
-   const entry = comparison.sampleCompositions![side];
-   return <section key={side}><h4>{t[side]} · {side === 'left' ? a.name : b.name}</h4><CellTypeComposition data={entry} column={entry.column} locale={locale}/></section>;
+ : summaries ? <div className="qc-sample-pair">{(['left','right'] as const).map(side => {
+   const entry = summaries[side];
+   const run = side === 'left' ? a : b;
+   return <section key={side + run.id}><h4>{t[side]} · {run.name}</h4>
+     {entry ? <CellTypeComposition data={entry} column={entry.column} locale={locale} sampleWide={!run.options.donorColumn}/>
+       : <p>{t.noAnnotationSummary}</p>}
+   </section>;
  })}</div> : <p>{labelReviewText[locale].unavailable}</p>}</>:null}</div>:null}</>:null}</section>;
 }

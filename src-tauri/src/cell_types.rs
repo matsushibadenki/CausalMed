@@ -96,7 +96,7 @@ mod tests {
     use serde_json::json;
     use std::path::PathBuf;
 
-    fn compare(worker: &Worker, a: &str, b: &str) -> Value {
+    pub(super) fn compare(worker: &Worker, a: &str, b: &str) -> Value {
         let left = worker.export_source(a).unwrap();
         let right = worker.export_source(b).unwrap();
         worker.reserve(120).unwrap();
@@ -234,3 +234,6 @@ mod lawlor;
 
 #[cfg(test)]
 mod stamp;
+
+#[cfg(test)]
+mod mixed;

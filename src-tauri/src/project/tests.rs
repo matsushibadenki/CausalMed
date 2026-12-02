@@ -393,6 +393,26 @@ fn real_project_restore_relink_and_historical_export() {
         0
     );
 
+    let export_table = |owner: &Worker, filename: &str| {
+        let output = root.path().join(filename);
+        let history = owner.export_source(id).unwrap();
+        owner.reserve(600).unwrap();
+        owner.run_export(
+            &crate::h5ad::python_path(),
+            crate::h5ad::worker_script(),
+            history,
+            &output,
+            "export_qc",
+        );
+        let state = owner.snapshot();
+        assert_eq!(state.status, "completed", "{:?}", state.error);
+        let receipt = state.last_export.unwrap();
+        assert_eq!(receipt["retained"], 24562);
+        assert_eq!(receipt["excluded"], 111);
+        assert_eq!(receipt["sha256"], digest(&output).unwrap());
+        output
+    };
+    let first_table = export_table(&worker, "original-qc.zip");
     let initial_output = root.path().join("before-restore.h5ad");
     let initial_source = worker.export_source(id).unwrap();
     worker.reserve(600).unwrap();
@@ -451,9 +471,29 @@ fn real_project_restore_relink_and_historical_export() {
         restored_worker.snapshot().report.unwrap()["selection"]["id"],
         id
     );
+    // Compare the original and stricter saved selections before reconnecting the H5AD.
+    let left = restored_worker.export_source(id).unwrap();
+    let right = restored_worker.export_source(&indexed.items[0].id).unwrap();
+    restored_worker.reserve(120).unwrap();
+    restored_worker.compare_history(
+        &crate::h5ad::python_path(),
+        crate::h5ad::worker_script(),
+        left,
+        right,
+    );
+    let snapshot = restored_worker.snapshot();
+    assert_eq!(snapshot.status, "completed", "{:?}", snapshot.error);
+    let counts = snapshot.comparison.unwrap();
+    assert_eq!(counts["comparable"], true);
+    assert_eq!(counts["bothRetained"], 24297);
+    assert_eq!(counts["removed"], 265);
+    assert_eq!(counts["added"], 0);
+    assert_eq!(counts["bothExcluded"], 111);
     let moved = root.path().join("moved-original.h5ad");
     fs::rename(&original, &moved).unwrap();
     assert!(!original.exists());
+    let offline_table = export_table(&restored_worker, "restored-qc.zip");
+    assert!(!restored_worker.snapshot().source_linked);
     let wrong = root.path().join("wrong.h5ad");
     fs::write(&wrong, b"not the original").unwrap();
     let sha = restored_worker.relink_sha(id).unwrap();
@@ -516,12 +556,21 @@ fn real_project_restore_relink_and_historical_export() {
     assert_eq!(digest(&moved).unwrap(), sha);
     let verify = std::process::Command::new(crate::h5ad::python_path())
             .args(["-c", r#"
-import sys, anndata as ad, numpy as np, pandas as pd
+import csv, io, json, sys, zipfile
+import anndata as ad, numpy as np, pandas as pd
 source, first, restored = (ad.read_h5ad(path) for path in sys.argv[1:4])
 with np.load(sys.argv[4], allow_pickle=False) as original_qc, np.load(sys.argv[5], allow_pickle=False) as restored_qc:
     assert set(original_qc.files) == set(restored_qc.files)
     for key in original_qc.files:
         np.testing.assert_array_equal(original_qc[key], restored_qc[key])
+    with zipfile.ZipFile(sys.argv[6]) as first_zip, zipfile.ZipFile(sys.argv[7]) as offline_zip:
+        for name in ['manifest.json', 'cells.tsv']:
+            assert first_zip.read(name) == offline_zip.read(name)
+        assert json.loads(offline_zip.read('manifest.json'))['qc']['options']['donorColumn'] == 'replicate'
+        with offline_zip.open('cells.tsv') as entry, io.TextIOWrapper(entry, encoding='utf-8', newline='') as tsv:
+            rows = csv.DictReader(tsv, delimiter='\t')
+            for i, (r, cell, donor, keep) in enumerate(zip(rows, source.obs_names, source.obs['replicate'], original_qc['retained'], strict=True)):
+                assert (int(r['source_row']), r['cell_id'], r['donor_id'], r['retained']) == (i, cell, str(donor), str(bool(keep)))
     retained = restored_qc['retained']
     assert restored.shape == (24562, 15706)
     assert (restored.X != source.X[retained]).nnz == 0
@@ -537,6 +586,8 @@ with np.load(sys.argv[4], allow_pickle=False) as original_qc, np.load(sys.argv[5
             .arg(&output)
             .arg(root.path().join("qc-runs").join(id).join("cells.npz"))
             .arg(restored.path().join("qc-runs").join(id).join("cells.npz"))
+            .arg(&first_table)
+            .arg(&offline_table)
             .output().unwrap();
     assert!(
         verify.status.success(),

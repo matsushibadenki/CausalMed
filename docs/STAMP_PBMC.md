@@ -23,6 +23,21 @@ Restore `STAMP-24h.causalmed`. Under **Datasets → QC history**, select two dif
 
 **简体中文**　在“数据集 → 质控历史”中选择两个样本，点击“比较”。展开“其余标签”可查看全部聚类。各样本的占比以本样本的保留细胞总数为分母。
 
+## Compare the Lawlor and STAMP controls
+
+Restore `PBMC-24h-annotation-review.causalmed`. In QC history, pin `Lawlor-Baseline.h5ad` and `GSM8814960.h5ad` and choose **Compare**. Lawlor's control retained 15,076 cells across ten donors. Choose a donor to see the count and fraction assigned to each annotation among that person's retained cells, including unannotated cells in the denominator. STAMP's control retained 26,123 cells with 25 layout-cluster labels. Its denominator is the entire retained sample. These charts support inspection of coverage and original labels. Establishing cell-type correspondence still requires barcode-keyed author annotations and scientific review. [Lawlor counts and provenance](LAWLOR_PBMC.md)
+
+The comparison also displays an available inventory when the other history lacks saved annotations or exceeds the inventory limits. A missing inventory has no percentage. Swapping the two histories moves the labels, denominator and file name together.
+
+Once both sets of H5ADs have been prepared, this check creates a project with the two source records and QC histories. It verifies both comparison orders after restore and checks isolation from a second project.
+
+```sh
+CAUSALMED_LAWLOR_ARMS="$PWD/.worker-cache/test-data/lawlor-24h" \
+CAUSALMED_STAMP_SAMPLES="$PWD/.worker-cache/test-data/stamp-24h" \
+CAUSALMED_MIXED_PACKAGE="$PWD/.worker-cache/test-data/PBMC-24h-annotation-review.causalmed" \
+  cargo test -p causalmed public_mixed_annotation_roundtrip -- --ignored --nocapture
+```
+
 ## Reproduce
 
 Run from the repository root using the development Python environment. Input preparation also requires R with `qs` (verified with 0.27.3). The app reads the resulting H5AD files with its usual Python worker. Use a new output directory for preparation.
