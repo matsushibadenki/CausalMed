@@ -126,3 +126,34 @@ Five fresh workers per version inspected each public history on Apple Silicon wi
 | Heart Cell Atlas 20k, `ACTB`, 16,229 retained cells and 14 donors | 180,000 → 0 bytes | 277.9 → 277.0 MiB | 1.26 → 1.20 s | 1.24 → 1.19 s |
 
 Elapsed time, RSS and CPU are medians for the whole worker. The elapsed ranges overlap for both inputs, and the measured peak RSS differs by less than 1 MiB. Scratch counts include only decoded QC arrays written to temporary files.
+
+### Single-feature CSR reads
+
+The scalar outcome worker reads CSR pointers for the active 8,192-row group and projects the requested feature into a vector of retained rows. It skips gaps larger than an index chunk between retained row spans, and coalesces adjacent value chunks that contain matching indices. The entry window is sized for at most 512 KiB of raw index and value payloads. The HDF5 chunk cache and the arrays for matching offsets use additional memory.
+
+The output vector follows source row order. Duplicate coordinates are accumulated in storage order in the original value dtype. The regression test covers an unsorted row, duplicates spanning entry windows, integer overflow, an empty retained row and a long excluded span. Dense matrices and CSC use the existing backed selection.
+
+Both comparisons inspect `ACTB` on the 20,000-cell public Heart Cell Atlas file. The 600-gene minimum retained 16,229 cells from 14 donors. The 3,500-gene minimum retained 295 cells from 13 donors. Both versions produced identical per-source reports from each history.
+
+| Retained cells | Decoded matrix payload returned by HDF5, before → after | Largest individual dataset read, before → after |
+| --- | ---: | ---: |
+| 16,229 of 20,000 | 192.40 → 187.15 MiB | 39.38 MiB → 256 KiB |
+| 295 of 20,000 | 192.40 → 6.71 MiB | 39.38 MiB → 140.22 KiB |
+
+The payload probe sums `nbytes` from HDF5 reads of `/X/data`, `/X/indices` and `/X/indptr` during the outcome command. These logical array sizes describe the data returned to Python. Compressed file traffic depends on HDF5 caching and chunk layout.
+
+Five fresh workers per version ran on Apple Silicon with alternating launch order. Times and peak RSS are whole-worker medians.
+
+| Retained cells | Peak RSS, before → after | Elapsed, before → after | Process CPU, before → after |
+| --- | ---: | ---: | ---: |
+| 16,229 | 290.4 → 172.8 MiB | 3.47 → 3.57 s | 2.89 → 2.95 s |
+| 295 | 294.2 → 156.4 MiB | 3.26 → 2.28 s | 2.90 → 1.96 s |
+
+At high retention the elapsed ranges overlap and the median increased by 0.10 s. At low retention all five updated runs were shorter than the fastest baseline run.
+
+```sh
+.venv/bin/python python/benchmarks/outcome_history_read.py /path/to/heart.h5ad \
+  /path/to/saved-run ACTB --baseline-root /path/to/previous-checkout --repeats 5
+```
+
+The bundled-runtime integration test exercised both the Heart Cell Atlas CSR and Kang 2018 CSC paths for `ISG15`. The donor counts and means matched separate full-matrix calculations, and the project's saved outcomes survived restoration and source reconnection.

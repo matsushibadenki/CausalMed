@@ -47,6 +47,44 @@ class OutcomeTests(unittest.TestCase):
             Path(jobs[0]['path']).write_bytes(b'changed')
             self.assertEqual(inspect_outcome(ctx,'a'*64,jobs)['inputs'][0]['issues'],['file_changed'])
 
+    def test_backed_csr_feature_skips_excluded_spans_and_preserves_duplicate_arithmetic(self):
+        import h5py
+        from anndata.io import sparse_dataset
+        from unittest.mock import patch
+        from causalmed_worker.outcome import _csr_feature_reader
+
+        mask = np.array([True, False, True, True])
+        for dtype, values in [('float32', [2**24, 100, 1, -(2**24)]),
+                              ('uint8', [250, 100, 10, 1]),
+                              ('int32', [11, 100, 2, 7])]:
+            with self.subTest(dtype=dtype), tempfile.TemporaryDirectory() as tmp:
+                with h5py.File(Path(tmp) / 'csr.h5', 'w') as h5:
+                    h5.attrs['h5sparse_format'] = 'csr'
+                    h5.attrs['h5sparse_shape'] = (4, 4)
+                    h5.create_dataset('indptr', data=[0, 4, 1004, 1004, 1006], dtype='uint64')
+                    h5.create_dataset('indices', data=[3, 1, 3, 3] + [3]*1000 + [3, 1],
+                                      dtype='int32', chunks=(16,), compression='gzip')
+                    h5.create_dataset('data', data=values + [1]*1000 + [5, 1],
+                                      dtype=dtype, chunks=(16,), compression='gzip')
+                    matrix = sparse_dataset(h5)
+                    expected = matrix[:, 3:4].toarray().ravel()[mask]
+                    read = _csr_feature_reader(matrix, 3, read_bytes=16)
+                    original_read = h5py.Dataset.__getitem__
+                    reads = []
+
+                    def track(dataset, key):
+                        block = original_read(dataset, key)
+                        if dataset.name in ('/data', '/indices'):
+                            reads.append((dataset.name, key.start, key.stop, block.nbytes))
+                        return block
+
+                    with patch.object(h5py.Dataset, '__getitem__', track):
+                        result = read(0, mask)
+                    np.testing.assert_array_equal(result, expected)
+                    self.assertTrue(reads)
+                    self.assertTrue(all(stop <= 4 or start >= 1004 for _, start, stop, _ in reads))
+                    self.assertLessEqual(max(size for _, _, _, size in reads), 16)
+
     def test_saved_qc_matrix_is_used_for_layers_and_both_raw_layouts(self):
         import h5py
         for layout in ('layer:counts', 'raw', 'raw-dot'):

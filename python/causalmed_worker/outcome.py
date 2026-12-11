@@ -122,6 +122,69 @@ def _set_outcome_issue(row, error):
     row['donors'] = []
 
 
+def _csr_feature_reader(matrix, column, read_bytes=512 * 1024):
+    """Project a backed CSR feature without building an in-memory sparse matrix."""
+    from itertools import pairwise
+
+    import numpy as np
+
+    group = getattr(matrix, 'group', None)
+    if getattr(matrix, 'format', None) != 'csr' or group is None:
+        return None
+    data, indices, indptr = (group[key] for key in ('data', 'indices', 'indptr'))
+    dtype = data.dtype
+    if not dtype.isnative or dtype.kind not in 'biuf' or dtype == np.float16:
+        return None
+    if (data.ndim != 1 or indices.shape != data.shape or indices.dtype.kind not in 'iu'
+            or indptr.shape != (matrix.shape[0] + 1,) or indptr.dtype.kind not in 'iu'):
+        raise ValueError('matrix_unavailable')
+
+    step = max(1, read_bytes // (indices.dtype.itemsize + data.dtype.itemsize))
+    # Scan short gaps in one call. Larger excluded runs can skip whole chunks.
+    index_gap = indices.chunks[0] if indices.chunks else 4096 // indices.dtype.itemsize
+    value_chunk = data.chunks[0] if data.chunks else None
+
+    def read(start, mask):
+        pointers = indptr[start:start + len(mask) + 1]
+        if pointers[0] < 0 or pointers[-1] > len(data) or np.any(pointers[1:] < pointers[:-1]):
+            raise ValueError('matrix_unavailable')
+        starts, stops = pointers[:-1][mask], pointers[1:][mask]
+        values = np.zeros(len(starts), dtype=dtype)
+        occupied = np.flatnonzero(starts != stops)
+        if not len(occupied):
+            return values
+        # Search only occupied spans. This also excludes zero-length retained rows
+        # whose pointers coincide with the next row's first entry.
+        starts, stops = starts[occupied], stops[occupied]
+        cuts = np.flatnonzero(starts[1:] - stops[:-1] > index_gap) + 1
+        for begin, end in pairwise([0, *cuts, len(starts)]):
+            stop = int(stops[end - 1])
+            for offset in range(int(starts[begin]), stop, step):
+                last = min(stop, offset + step)
+                hits = np.flatnonzero(indices[offset:last] == column) + offset
+                if not len(hits):
+                    continue
+                rows = np.searchsorted(stops, hits.astype(stops.dtype, copy=False), side='right')
+                inside = hits >= starts[rows]
+                hits, rows = hits[inside], occupied[rows[inside]]
+                if not len(hits):
+                    continue
+                if value_chunk is None:
+                    gaps = np.diff(hits) > 4096 // data.dtype.itemsize
+                else:
+                    gaps = np.diff(hits // value_chunk) > 1
+                cuts = np.flatnonzero(gaps) + 1
+                for left, right in pairwise([0, *cuts, len(hits)]):
+                    positions = hits[left:right]
+                    first = int(positions[0])
+                    block = data[first:int(positions[-1]) + 1]
+                    # Match CSR-to-dense arithmetic in storage order and source dtype.
+                    np.add.at(values, rows[left:right], block[positions - first])
+        return values
+
+    return read
+
+
 def _measure_outcome(data, spec, manifest, obs, expected, selection, row, progress):
     import numpy as np
     from scipy import sparse
@@ -142,15 +205,20 @@ def _measure_outcome(data, spec, manifest, obs, expected, selection, row, progre
             raise ValueError('empty_cohort')
         if obs['missingRetained']:
             raise ValueError('missing_donors')
+        read_csr_feature = _csr_feature_reader(matrix, feature_position)
         sums, counts = {}, {}
         for start, library_totals in totals_blocks:
             end = start + len(library_totals)
             mask = kept[start:end]
             if not mask.any():
                 continue
-            values = matrix[start:end, feature_position:feature_position + 1]
-            values = values.toarray() if sparse.issparse(values) else np.asarray(values)
-            values = values.reshape(-1)[mask].astype(np.float64)
+            if read_csr_feature is None:
+                values = matrix[start:end, feature_position:feature_position + 1]
+                values = values.toarray() if sparse.issparse(values) else np.asarray(values)
+                values = values.reshape(-1)[mask]
+            else:
+                values = read_csr_feature(start, mask)
+            values = values.astype(np.float64)
             totals = library_totals[mask]
             if not np.isfinite(totals).all() or (totals <= 0).any():
                 raise ValueError('invalid_library')
