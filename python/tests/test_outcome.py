@@ -85,6 +85,51 @@ class OutcomeTests(unittest.TestCase):
                     self.assertTrue(all(stop <= 4 or start >= 1004 for _, start, stop, _ in reads))
                     self.assertLessEqual(max(size for _, _, _, size in reads), 16)
 
+    def test_backed_csc_reads_one_column_once_across_row_groups(self):
+        import h5py
+        from anndata.io import sparse_dataset
+        from unittest.mock import patch
+        from causalmed_worker.outcome import _csc_feature_reader
+
+        # The same retained row has duplicates in different tiles. Their
+        # float32 sum depends on preserving storage order.
+        kept = np.zeros(64, dtype=bool)
+        kept[[0, 1, 31, 63]] = True
+        with tempfile.TemporaryDirectory() as tmp, h5py.File(Path(tmp) / 'csc.h5', 'w') as h5:
+            h5.attrs['encoding-type'] = 'csc_matrix'
+            h5.attrs['shape'] = (64, 4)
+            h5.create_dataset('indptr', data=[0, 2, 13, 13, 13], dtype='int64')
+            h5.create_dataset('indices', data=[1, 63, 63, 0, 31, 0, 4, 0, 63, 7, 2, 31, 7],
+                              dtype='int32', chunks=(4,), compression='gzip')
+            h5.create_dataset('data', data=[5, 4, 8, 2**24, 2, 1, 9, -(2**24), 6, 4, 3, 7, 1],
+                              dtype='float32', chunks=(4,), compression='gzip')
+            matrix = sparse_dataset(h5)
+            blocks = [(start, kept[start:start + 16]) for start in range(0, len(kept), 16)]
+            expected = np.concatenate([
+                matrix[start:start + len(mask), 1:2].toarray().ravel()[mask]
+                for start, mask in blocks if mask.any()
+            ])
+            original_read = h5py.Dataset.__getitem__
+            for budget in (16, 96, 512):
+                with self.subTest(budget=budget):
+                    reads = {'/indices': [], '/data': [], '/indptr': []}
+
+                    def track(dataset, key):
+                        result = original_read(dataset, key)
+                        reads[dataset.name].append((key.start, key.stop, result.nbytes))
+                        return result
+
+                    with patch.object(h5py.Dataset, '__getitem__', track):
+                        read = _csc_feature_reader(matrix, 1, kept, read_bytes=budget)
+                        actual = np.concatenate([read(start, mask) for start, mask in blocks if mask.any()])
+                    np.testing.assert_array_equal(actual, expected)
+                    self.assertEqual(reads['/indptr'], [(1, 3, 16)])
+                    self.assertEqual(sum(end - start for start, end, _ in reads['/indices']), 11)
+                    for key in ('/indices', '/data'):
+                        self.assertTrue(all(2 <= start < end <= 13 and size <= budget
+                                            for start, end, size in reads[key]))
+                        self.assertTrue(all(a[1] <= b[0] for a, b in zip(reads[key], reads[key][1:])))
+
     def test_saved_qc_matrix_is_used_for_layers_and_both_raw_layouts(self):
         import h5py
         for layout in ('layer:counts', 'raw', 'raw-dot'):

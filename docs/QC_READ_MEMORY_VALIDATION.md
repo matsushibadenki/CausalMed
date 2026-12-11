@@ -131,7 +131,7 @@ Elapsed time, RSS and CPU are medians for the whole worker. The elapsed ranges o
 
 The scalar outcome worker reads CSR pointers for the active 8,192-row group and projects the requested feature into a vector of retained rows. It skips gaps larger than an index chunk between retained row spans, and coalesces adjacent value chunks that contain matching indices. The entry window is sized for at most 512 KiB of raw index and value payloads. The HDF5 chunk cache and the arrays for matching offsets use additional memory.
 
-The output vector follows source row order. Duplicate coordinates are accumulated in storage order in the original value dtype. The regression test covers an unsorted row, duplicates spanning entry windows, integer overflow, an empty retained row and a long excluded span. Dense matrices and CSC use the existing backed selection.
+The output vector follows source row order. Duplicate coordinates are accumulated in storage order in the original value dtype. The regression test covers an unsorted row, duplicates spanning entry windows, integer overflow, an empty retained row and a long excluded span.
 
 Both comparisons inspect `ACTB` on the 20,000-cell public Heart Cell Atlas file. The 600-gene minimum retained 16,229 cells from 14 donors. The 3,500-gene minimum retained 295 cells from 13 donors. Both versions produced identical per-source reports from each history.
 
@@ -157,3 +157,25 @@ At high retention the elapsed ranges overlap and the median increased by 0.10 s.
 ```
 
 The bundled-runtime integration test exercised both the Heart Cell Atlas CSR and Kang 2018 CSC paths for `ISG15`. The donor counts and means matched separate full-matrix calculations, and the project's saved outcomes survived restoration and source reconnection.
+
+### Single-feature CSC reads
+
+The backed CSC reader reads just two column pointers and decodes the target column in one pass. It budgets up to 512 KiB of raw index and value payloads per read window. A short column on a large row axis stays sparse, and a stable sort restores row order when needed. Other columns accumulate into a row vector, with private disk storage for vectors larger than the budget. Only retained entries update that vector. The worker then uses the same 8,192-row normalization and donor aggregation groups.
+
+Regression coverage compares tiled, sparse and in-memory reads to the previous SciPy slice on an unsorted column with duplicate coordinates. It checks float32 accumulation across tile boundaries, a retained row without a matching value, an entirely excluded row group, and exactly one read of each index payload entry.
+
+Kang 2018 uses the original CSC H5AD and `ISG15` across 24,562 retained cells and eight donors. For the longer-column case, the benchmark concatenates the real count matrices from STAMP accessions GSM8814960 and GSM8814961 in accession order and writes a separate gzip-compressed CSC H5AD. It inspects `MALAT1`, with 76,535 stored entries, across 52,518 retained cells out of 109,082. The two deposited sample names serve as software test groups. The prepared CSC file and the original Kang file both matched their saved SHA-256 after the runs.
+
+| H5AD and feature | Complete column decodes, before → after | Matrix bytes returned to Python, before → after | Worker peak RSS, before → after | Worker elapsed, before → after | Worker CPU, before → after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Kang 2018, `ISG15` | 4 → 1 | 536,940 → 118,536 | 133.1 → 133.2 MiB | 7.57 → 6.79 s | 2.05 → 2.04 s |
+| STAMP CSC copy, `MALAT1` | 14 → 1 | 8,575,924 → 612,288 | 130.3 → 131.9 MiB | 12.46 → 13.47 s | 2.30 → 2.08 s |
+
+The payload sums decoded `/X/data`, `/X/indices` and `/X/indptr` reads. The updated long column takes two entry windows in one pass. Whole-worker times and peak RSS are medians from five alternating fresh processes per version on Apple Silicon. Elapsed ranges overlap in both cases. The median elapsed time and peak RSS increased on the STAMP copy. Every per-source report matched the previous version, including counts and means.
+
+Eight paired reads with the feature already identified isolated the column projection. Median process CPU time fell from 21.28 to 3.26 ms on Kang and from 72.34 to 6.39 ms on the STAMP copy. Every projected value matched. The bundled-runtime Kang integration also matched a separate full-matrix calculation and reproduced the report after project restore and source relinking.
+
+```sh
+.venv/bin/python python/benchmarks/outcome_history_read.py /path/to/kang2018.h5ad \
+  /path/to/saved-run ISG15 --baseline-root /path/to/previous-checkout --repeats 5
+```
