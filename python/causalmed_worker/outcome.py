@@ -7,8 +7,8 @@ if 'open_research_h5ad' not in globals():
     from causalmed_worker.backed import open_research_h5ad, iter_frame_index, iter_annotation_column
 
 
-if 'outcome_selection_arrays' not in globals():
-    from causalmed_worker.selection import file_digest, selection_manifest, outcome_selection_arrays
+if 'outcome_selection' not in globals():
+    from causalmed_worker.selection import OutcomeSelectionError, file_digest, selection_manifest, outcome_selection
 
 
 if 'expression_matrix' not in globals():
@@ -69,9 +69,6 @@ def inspect_outcome(context, context_sha, jobs, progress=lambda p, s: None):
 
 
 def _inspect_source(spec, source, job, index, input_count, progress):
-    import numpy as np
-    from scipy import sparse
-
     obs = source['cohort']['observation']
     row = dict(sourceSha256=source['sourceSha256'], qcId=obs['qcId'], matrix='', featureCount=0,
                featureSpaceSha256=None, matchedFeatures=0, retained=obs['retained'],
@@ -95,21 +92,50 @@ def _inspect_source(spec, source, job, index, input_count, progress):
         if manifest['analysisId'] != obs['qcId'] or manifest['source']['sha256'] != source['sourceSha256'] or job['selection']['manifestSha256'] != obs['manifestSha256']:
             raise ValueError('selection_changed')
         expected = {d['label']: d['retained'] for d in obs['donors'] if d['retained'] > 0}
-        donor_labels = tuple(expected)
         data = open_research_h5ad(path)
-        try:
-            arrays, missing = outcome_selection_arrays(job['selectionDir'], manifest, data.obs, donor_labels)
-        except OSError:
-            raise ValueError('selection_changed') from None
+        # Publish metadata only after the complete QC archive has been verified.
+        observed = row.copy()
+        with outcome_selection(job['selectionDir'], manifest, data.obs, tuple(expected)) as selection:
+            def report_progress(done):
+                progress(int((index + done) * 95 / max(input_count, 1)), 'expression')
+
+            _measure_outcome(data, spec, manifest, obs, expected, selection, observed, report_progress)
+        row = observed
+        if not row['issues']:
+            after = path.stat()
+            if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+                raise ValueError('file_changed')
+    except (OSError, KeyError, ValueError, TypeError) as error:
+        _set_outcome_issue(row, error)
+    finally:
+        if data is not None:
+            data.file.close()
+    return row
+
+
+def _set_outcome_issue(row, error):
+    allowed = {'file_changed', 'selection_changed', 'feature_missing', 'feature_ambiguous',
+               'feature_space_invalid', 'empty_cohort', 'missing_donors', 'invalid_library',
+               'invalid_expression', 'matrix_unavailable'}
+    code = str(error)
+    row['issues'] = [code if code in allowed else 'matrix_unavailable']
+    row['donors'] = []
+
+
+def _measure_outcome(data, spec, manifest, obs, expected, selection, row, progress):
+    import numpy as np
+    from scipy import sparse
+
+    kept, codes, missing, totals_blocks = selection
+    donor_labels = tuple(expected)
+    try:
         key = manifest['qc']['options']['matrix']
         row['matrix'] = key
         try:
             matrix, var = expression_matrix(data, key)
         except ValueError:
             raise ValueError('matrix_unavailable') from None
-        column = spec['featureColumn']
-        feature_position = match_feature_space(var, column, spec['featureId'], row)
-        kept = np.asarray(arrays['retained'], dtype=bool)
+        feature_position = match_feature_space(var, spec['featureColumn'], spec['featureId'], row)
         if manifest['qc']['retained'] != obs['retained'] or missing != obs['missingRetained']:
             raise ValueError('selection_changed')
         if not obs['retained']:
@@ -117,40 +143,33 @@ def _inspect_source(spec, source, job, index, input_count, progress):
         if obs['missingRetained']:
             raise ValueError('missing_donors')
         sums, counts = {}, {}
-        for start in range(0, data.n_obs, 8192):
-            end = min(start + 8192, data.n_obs)
+        for start, library_totals in totals_blocks:
+            end = start + len(library_totals)
             mask = kept[start:end]
             if not mask.any():
                 continue
             values = matrix[start:end, feature_position:feature_position + 1]
             values = values.toarray() if sparse.issparse(values) else np.asarray(values)
             values = values.reshape(-1)[mask].astype(np.float64)
-            totals = arrays['total_counts'][start:end][mask]
+            totals = library_totals[mask]
             if not np.isfinite(totals).all() or (totals <= 0).any():
                 raise ValueError('invalid_library')
             if not np.isfinite(values).all() or (values < 0).any() or not np.equal(values, np.floor(values)).all() or (values > totals + 1e-6).any():
                 raise ValueError('invalid_expression')
             normalized = np.log1p(values / totals * 10000)
-            current = arrays['donor_codes'][start:end][mask]
+            current = codes[start:end][mask]
             for code in np.unique(current):
                 selected = current == code
                 # The final census check rejects uncaptured donors after all expression checks.
                 label = donor_labels[int(code) - 1] if code else None
                 sums[label] = sums.get(label, 0.) + float(normalized[selected].sum())
                 counts[label] = counts.get(label, 0) + int(selected.sum())
-            progress(int((index + end / max(data.n_obs, 1)) * 95 / max(input_count, 1)), 'expression')
+            progress(end / max(data.n_obs, 1))
         if counts != expected:
             raise ValueError('selection_changed')
-        after = path.stat()
-        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
-            raise ValueError('file_changed')
-        row['donors'] = [dict(label=label, cells=counts[label], mean=sums[label]/counts[label]) for label in sorted(counts)]
+        row['donors'] = [dict(label=label, cells=counts[label], mean=sums[label] / counts[label])
+                         for label in sorted(counts)]
+    except OutcomeSelectionError:
+        raise
     except (OSError, KeyError, ValueError, TypeError) as error:
-        allowed = {'file_changed', 'selection_changed', 'feature_missing', 'feature_ambiguous', 'feature_space_invalid', 'empty_cohort', 'missing_donors', 'invalid_library', 'invalid_expression', 'matrix_unavailable'}
-        code = str(error)
-        row['issues'] = [code if code in allowed else 'matrix_unavailable']
-        row['donors'] = []
-    finally:
-        if data is not None:
-            data.file.close()
-    return row
+        _set_outcome_issue(row, error)

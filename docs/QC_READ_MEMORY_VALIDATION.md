@@ -107,3 +107,22 @@ The table gives medians from five fresh worker processes per version, alternatin
 The largest peak-memory reduction occurred with padded donor IDs. The median elapsed time on the original history increased. The five elapsed measurements ranged from 7.06 to 12.87 s before and 4.82 to 13.80 s after. Comparisons use measurements from the same pair of worker versions within each workload.
 
 A six-pair in-process check timed QC preparation and donor-reference verification with the source already open. Median elapsed time on the original history was 0.201 s for both versions. With padded donor IDs it was 0.317 → 0.452 s. The new reader assigns the codes during preparation, and expression aggregation then operates on those codes.
+
+### Streamed library totals
+
+Scalar outcome inspection reads the saved `total_counts` member in the same 8,192-row groups used for the expression matrix. The worker consumes each group in source order, including groups with no retained cells. Normalization uses the saved dtype and the original within-donor summation order.
+
+The retained mask and donor codes each use a 1 MiB memory threshold. Larger vectors use the existing private scratch mapping. This removes decoded full-column files for library totals even when the other vectors spill. QC history ZIP and H5AD export retain their existing readers.
+
+The totals reader drains the member when inspection stops early, so a bad CRC takes precedence over feature lookup or expression issues. Observation metadata is published only after the entire QC archive passes validation. Regression coverage exercises a legacy big-endian integer column, non-finite totals, and a corrupt totals member reached after feature lookup has already abstained.
+
+A 16,391-row synthetic check used an entirely excluded middle group of 8,192 rows and retained cells on both sides. The previous and current workers produced identical reports. The eight retained cells' donor counts and normalized means also matched an independent calculation. The Kang restore test ran with the bundled interpreter and reproduced the original per-source report after moving and reconnecting the H5AD.
+
+Five fresh workers per version inspected each public history on Apple Silicon with alternating launch order. The entire per-source report matched in every comparison.
+
+| Public QC history | Decoded QC scratch, before → after | Peak RSS, before → after | Elapsed, before → after | Process CPU, before → after |
+| --- | ---: | ---: | ---: | ---: |
+| Kang 2018, `ISG15`, 24,562 retained cells and 8 donors | 222,057 → 0 bytes | 133.9 → 134.5 MiB | 6.10 → 4.65 s | 2.26 → 2.20 s |
+| Heart Cell Atlas 20k, `ACTB`, 16,229 retained cells and 14 donors | 180,000 → 0 bytes | 277.9 → 277.0 MiB | 1.26 → 1.20 s | 1.24 → 1.19 s |
+
+Elapsed time, RSS and CPU are medians for the whole worker. The elapsed ranges overlap for both inputs, and the measured peak RSS differs by less than 1 MiB. Scratch counts include only decoded QC arrays written to temporary files.

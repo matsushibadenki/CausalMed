@@ -85,12 +85,14 @@ class OutcomeTests(unittest.TestCase):
                                            [values[:2].mean(), values[2:].mean()])
 
     def test_projected_history_checks_ids_unused_columns_and_retention(self):
+        from contextlib import contextmanager
         import json
         import struct
         import weakref
         import zipfile
         from unittest.mock import patch
         from causalmed_worker import selection
+        from causalmed_worker.outcome import match_feature_space
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -115,21 +117,21 @@ class OutcomeTests(unittest.TestCase):
             np.savez(archive, **arrays)
             publish_receipt()
             with (patch.object(selection, '_QC_READ_BYTES', 64),
-                  patch.object(selection, '_map_qc_member', wraps=selection._map_qc_member) as mapped):
+                  patch.object(selection, '_map_qc_member',
+                               side_effect=AssertionError('unexpected full-column scratch file'))):
                 self.assertEqual(inspect_outcome(ctx, 'a' * 64, jobs), expected)
-            self.assertEqual({call.args[0][0].name for call in mapped.call_args_list},
-                             {'retained.npy', 'total_counts.npy'})
-
             previous = []
 
-            def track_maps(*args):
+            @contextmanager
+            def track_arrays(*args):
                 self.assertTrue(all(ref() is None for ref in previous))
-                mapped, missing = selection.outcome_selection_arrays(*args)
-                previous[:] = [weakref.ref(column) for column in mapped.values()]
-                return mapped, missing
+                with selection.outcome_selection(*args) as prepared:
+                    kept, codes, _, _ = prepared
+                    previous[:] = [weakref.ref(kept), weakref.ref(codes)]
+                    yield prepared
 
             repeated = dict(ctx, inputs=ctx['inputs'] * 2)
-            with patch('causalmed_worker.outcome.outcome_selection_arrays', track_maps):
+            with patch('causalmed_worker.outcome.outcome_selection', track_arrays):
                 self.assertEqual(inspect_outcome(repeated, 'a' * 64, jobs * 2)['inputs'],
                                  expected['inputs'] * 2)
             self.assertTrue(all(ref() is None for ref in previous))
@@ -144,21 +146,47 @@ class OutcomeTests(unittest.TestCase):
                     row = inspect_outcome(ctx, 'b' * 64, jobs)['inputs'][0]
                     self.assertEqual((row['issues'], row['donors']), (['selection_changed'], []))
 
-            # Re-sign the container while leaving a bad member CRC in an unused column.
-            np.savez(archive, **arrays)
-            with zipfile.ZipFile(archive) as zipped:
-                member = zipped.getinfo('detected_genes.npy')
-            with archive.open('r+b') as raw:
-                raw.seek(member.header_offset + 26)
-                name, extra = struct.unpack('<HH', raw.read(4))
-                offset = member.header_offset + 30 + name + extra + member.file_size - 1
-                raw.seek(offset)
-                byte = raw.read(1)[0]
-                raw.seek(offset)
-                raw.write(bytes([byte ^ 1]))
+            # A valid container digest still requires each member's CRC. Even
+            # when feature lookup abstains early, a bad totals member takes precedence.
+            for key, feature in [('detected_genes', 'G'), ('total_counts', 'G'),
+                                 ('total_counts', 'absent')]:
+                with self.subTest(damaged=key, feature=feature):
+                    np.savez(archive, **arrays)
+                    with zipfile.ZipFile(archive) as zipped:
+                        member = zipped.getinfo(key + '.npy')
+                    with archive.open('r+b') as raw:
+                        raw.seek(member.header_offset + 26)
+                        name, extra = struct.unpack('<HH', raw.read(4))
+                        offset = member.header_offset + 30 + name + extra + member.file_size - 1
+                        raw.seek(offset)
+                        byte = raw.read(1)[0]
+                        raw.seek(offset)
+                        raw.write(bytes([byte ^ 1]))
+                    publish_receipt()
+                    ctx['spec']['featureId'] = feature
+                    # Keep ZIP read-ahead from checking this tiny member while
+                    # parsing its header, so the totals drain is exercised.
+                    with (patch.object(zipfile.ZipExtFile, 'MIN_READ_SIZE', 1),
+                          patch('causalmed_worker.outcome.match_feature_space',
+                                wraps=match_feature_space) as match):
+                        row = inspect_outcome(ctx, 'c' * 64, jobs)['inputs'][0]
+                    self.assertEqual(match.called, key == 'total_counts')
+                    self.assertEqual((row['issues'], row['donors']), (['selection_changed'], []))
+                    self.assertEqual((row['matrix'], row['featureCount'], row['matchedFeatures']), ('', 0, 0))
+
+            # Older NPY totals retain their dtype/byte order through normalization.
+            ctx['spec']['featureId'] = 'G'
+            np.savez_compressed(archive, **(arrays | {'total_counts': arrays['total_counts'].astype('>u4')}))
+            publish_receipt()
+            self.assertEqual(inspect_outcome(ctx, 'a' * 64, jobs), expected)
+            bad_totals = arrays['total_counts'].copy()
+            bad_totals[-1] = np.nan
+            np.savez_compressed(archive, **(arrays | {'total_counts': bad_totals}))
             publish_receipt()
             row = inspect_outcome(ctx, 'c' * 64, jobs)['inputs'][0]
-            self.assertEqual((row['issues'], row['donors']), (['selection_changed'], []))
+            self.assertEqual((row['issues'], row['donors']), (['invalid_library'], []))
+            self.assertEqual(row['matrix'], 'X')
+            self.assertEqual(row['matchedFeatures'], 1)
 
     def test_donor_codes_cover_padding_unicode_unknowns_and_private_spill(self):
         import io

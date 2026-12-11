@@ -65,14 +65,14 @@ class StreamExportTests(unittest.TestCase):
             expected = report['selection']
             manifest, arrays = load_selection(directory, expected)
             np.testing.assert_array_equal(arrays['donor_id'], ['D2', 'D1', 'D2', ''])
-            from causalmed_worker.selection import _outcome_donor_codes, outcome_selection_arrays
+            from causalmed_worker.selection import _outcome_donor_codes, outcome_selection
             from causalmed_worker.backed import open_research_h5ad, referenced_donor_blocks
             import io
             data = open_research_h5ad(path)
             try:
-                projected, missing = outcome_selection_arrays(directory, manifest, data.obs, ['D2'])
-                self.assertEqual(missing, 1)
-                np.testing.assert_array_equal(projected['donor_codes'], [1, 0, 1, 0])
+                with outcome_selection(directory, manifest, data.obs, ['D2']) as (_, codes, missing, _):
+                    self.assertEqual(missing, 1)
+                    np.testing.assert_array_equal(codes, [1, 0, 1, 0])
                 # Both old and forged labels are outside the census on an excluded row.
                 stale = np.asarray(['D2', '0', 'D2', ''], dtype='>U128')
                 with self.assertRaisesRegex(ValueError, 'selection_changed'):

@@ -1,5 +1,5 @@
 """Immutable, per-cell QC selections and read-only-source export helpers."""
-from contextlib import contextmanager, ExitStack
+from contextlib import closing, contextmanager, ExitStack
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -354,33 +354,55 @@ def _outcome_donor_codes(field, length, donor_labels, reference):
     return codes
 
 
-def outcome_selection_arrays(directory, manifest, frame, donor_labels):
-    """Read saved donors once and map only the retained mask and library totals."""
+class OutcomeSelectionError(ValueError):
+    """An unreadable saved QC artifact invalidates the entire observation."""
+
+
+def _read_outcome_selection(directory, manifest, frame, donor_labels):
+    """Yield validated selection metadata followed by library totals in source order."""
     import numpy as np
 
     n = manifest['source']['cells']
-    if len(frame) != n:
-        raise ValueError('selection_changed')
-    with _qc_archive(Path(directory) / 'cells.npz', n) as open_field:
-        _check_archived_index(frame, open_field('cell_id'))
-        arrays = {key: _map_qc_member(open_field(key), n)
-                  for key in ('retained', 'total_counts')}
-        reference = referenced_donor_blocks(frame, manifest['qc']['options']['donorColumn'])
-        arrays['donor_codes'] = _outcome_donor_codes(open_field('donor_id'), n, donor_labels, reference)
-        rows, reasons = open_field('source_row'), open_field('reason_bits')
-        missing_flags = open_field('donor_missing')
-        retained = missing = 0
-        for start in range(0, n, 8192):
-            block = slice(start, start + 8192)
-            mask = arrays['retained'][block]
-            _check_qc_rows(_qc_block(rows, len(mask)), mask, _qc_block(reasons, len(mask)), start)
-            retained += int(np.count_nonzero(mask))
-            missing += int(np.count_nonzero(mask & _qc_block(missing_flags, len(mask))))
-        if retained != manifest['qc']['retained']:
+    try:
+        if len(frame) != n:
             raise ValueError('selection_changed')
-        for key in ('detected_genes', 'mito_percent'):
-            _drain_qc_member(open_field(key), n)
-    return arrays, missing
+        with _qc_archive(Path(directory) / 'cells.npz', n) as open_field:
+            _check_archived_index(frame, open_field('cell_id'))
+            reference = referenced_donor_blocks(frame, manifest['qc']['options']['donorColumn'])
+            codes = _outcome_donor_codes(open_field('donor_id'), n, donor_labels, reference)
+            retained = scratch_vector(n, np.bool_, memory_limit=_QC_READ_BYTES)
+            flags = open_field('retained')
+            rows, reasons = open_field('source_row'), open_field('reason_bits')
+            missing_flags = open_field('donor_missing')
+            count_retained = missing = 0
+            for start in range(0, n, 8192):
+                count = min(8192, n - start)
+                mask = _qc_block(flags, count)
+                _check_qc_rows(_qc_block(rows, count), mask, _qc_block(reasons, count), start)
+                retained[start:start + count] = mask
+                count_retained += int(np.count_nonzero(mask))
+                missing += int(np.count_nonzero(mask & _qc_block(missing_flags, count)))
+            if count_retained != manifest['qc']['retained']:
+                raise ValueError('selection_changed')
+            for key in ('detected_genes', 'mito_percent'):
+                _drain_qc_member(open_field(key), n)
+            totals = open_field('total_counts')
+            yield retained, codes, missing
+            for start in range(0, n, 8192):
+                yield start, _qc_block(totals, min(8192, n - start))
+    except (OSError, ValueError) as error:
+        raise OutcomeSelectionError('selection_changed') from error
+
+
+@contextmanager
+def outcome_selection(directory, manifest, frame, donor_labels):
+    """Keep the archive open until aggregation and CRC verification finish."""
+    with closing(_read_outcome_selection(directory, manifest, frame, donor_labels)) as reader:
+        retained, codes, missing = next(reader)
+        yield retained, codes, missing, reader
+        # An early feature or expression issue still requires the remainder's CRC.
+        for _ in reader:
+            pass
 
 
 def _qc_table_blocks(fields, n):
