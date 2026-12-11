@@ -89,7 +89,7 @@ class OutcomeTests(unittest.TestCase):
         import h5py
         from anndata.io import sparse_dataset
         from unittest.mock import patch
-        from causalmed_worker.outcome import _csc_feature_reader
+        from causalmed_worker.outcome import _csc_feature_reader, retained_row_index, scratch_vector
 
         # The same retained row has duplicates in different tiles. Their
         # float32 sum depends on preserving storage order.
@@ -110,7 +110,7 @@ class OutcomeTests(unittest.TestCase):
                 for start, mask in blocks if mask.any()
             ])
             original_read = h5py.Dataset.__getitem__
-            for budget in (16, 96, 512):
+            for budget, compact in ((16, True), (64, True), (96, False), (512, False)):
                 with self.subTest(budget=budget):
                     reads = {'/indices': [], '/data': [], '/indptr': []}
 
@@ -119,10 +119,17 @@ class OutcomeTests(unittest.TestCase):
                         reads[dataset.name].append((key.start, key.stop, result.nbytes))
                         return result
 
-                    with patch.object(h5py.Dataset, '__getitem__', track):
-                        read = _csc_feature_reader(matrix, 1, kept, read_bytes=budget)
+                    with (patch.object(h5py.Dataset, '__getitem__', track),
+                          patch('causalmed_worker.outcome.retained_row_index', wraps=retained_row_index) as index,
+                          patch('causalmed_worker.outcome.scratch_vector', wraps=scratch_vector) as values):
+                        read = _csc_feature_reader(matrix, 1, kept, 4, read_bytes=budget)
                         actual = np.concatenate([read(start, mask) for start, mask in blocks if mask.any()])
                     np.testing.assert_array_equal(actual, expected)
+                    self.assertEqual(index.called, compact)
+                    if compact:
+                        self.assertEqual(index.call_args.kwargs['count'], 4)
+                        self.assertEqual(values.call_args.args[0], 4)
+                        self.assertEqual(values.call_args.kwargs['memory_limit'], budget if budget == 64 else 0)
                     self.assertEqual(reads['/indptr'], [(1, 3, 16)])
                     self.assertEqual(sum(end - start for start, end, _ in reads['/indices']), 11)
                     for key in ('/indices', '/data'):

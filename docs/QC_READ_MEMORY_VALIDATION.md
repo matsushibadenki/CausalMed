@@ -179,3 +179,37 @@ Eight paired reads with the feature already identified isolated the column proje
 .venv/bin/python python/benchmarks/outcome_history_read.py /path/to/kang2018.h5ad \
   /path/to/saved-run ISG15 --baseline-root /path/to/previous-checkout --repeats 5
 ```
+
+### Retained-only CSC projection
+
+When a full-axis value vector exceeds the 512 KiB memory threshold, the CSC worker estimates the storage for retained values plus a 64-bit-per-row upper bound on the retained index. It uses the compact representation when that estimate fits within half the full-axis value vector. The index uses 32-bit rows when the axis fits and 64-bit rows otherwise. Compact allocations share the 512 KiB threshold and spill to private files together when the estimate exceeds it. A short column can still use the sparse column representation.
+
+The retained index is built in source order. Each decoded tile looks up only retained coordinates using queries of the index's own dtype. This keeps search from widening and copying a mapped index. Values accumulate in source dtype and duplicate storage order. The worker serves the original QC row groups from contiguous retained ranges.
+
+The regression exercises the compact representation in memory and on disk, a short sparse column, and a full-axis in-memory vector. It compares sparse values to the previous SciPy projection and checks that the CSC payload is read once.
+
+The real-data check combines the four prepared STAMP accessions in accession order into a separate CSC H5AD. It has 205,939 original cells and 140,692 stored entries in the `MALAT1` column. The minimum of 350 detected genes retained 15,366 cells (7.46%). The four sample names serve as software test groups. Every complete report matched the previous worker. An independent calculation using the four original H5ADs matched the retained row IDs, library totals, sample counts and means. The benchmark H5AD SHA-256 matched after the runs.
+
+| Measurement on the real H5AD | Before → after |
+| --- | ---: |
+| Value vector plus retained-row index | 823,756 bytes on disk → 122,928 bytes in memory |
+| Decoded matrix bytes returned to Python | 1,125,544 → 1,125,544 bytes |
+| Whole-worker peak RSS | 138.3 → 137.9 MiB |
+| Whole-worker elapsed | 3.49 → 3.39 s |
+| Whole-worker CPU | 2.44 → 2.50 s |
+
+Whole-worker times and RSS are medians from five alternating fresh processes per version on Apple Silicon. Elapsed ranges overlap. The payload counts reads of `data`, `indices` and `indptr`; both versions read the column in three entry windows.
+
+A separate projection-only probe used the real column and then placed its coordinates 64 rows apart on a synthetic 13,180,096-row axis. Both fixtures returned identical retained values byte for byte in every run. The scale fixture keeps the real values and introduces empty rows for storage and memory testing. Each median uses five fresh processes per version. Peak RSS includes the saved retention mask and the worker libraries.
+
+| Projection fixture | Elapsed, before → after | Peak RSS, before → after |
+| --- | ---: | ---: |
+| Real STAMP CSC column | 24.72 → 9.86 ms | 104.8 → 103.9 MiB |
+| Expanded synthetic row axis | 55.43 → 18.07 ms | 157.6 → 115.5 MiB |
+
+On the expanded axis the previous value mapping occupied 50.28 MiB of logical scratch space. The compact implementation used the same 122,928-byte in-memory projection as the real input.
+
+```sh
+.venv/bin/python python/benchmarks/outcome_history_read.py /path/to/stamp-csc.h5ad \
+  /path/to/saved-run MALAT1 --baseline-root /path/to/previous-checkout --repeats 5
+```

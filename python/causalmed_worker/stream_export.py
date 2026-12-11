@@ -1153,12 +1153,14 @@ class H5adStreamCopy:
             append(value_buffer[:buffered], index_buffer[:buffered])
 
 
-def retained_row_index(retained):
-    """Build a compact, disk-backed index in source order."""
+def retained_row_index(retained, *, count=None, memory_limit=0):
+    """Build a compact index in source order, spilling above the memory limit."""
     import numpy as np
 
     dtype = np.int32 if len(retained) <= np.iinfo(np.int32).max + 1 else np.int64
-    rows = scratch_vector(int(np.count_nonzero(retained)), dtype, memory_limit=0)
+    if count is None:
+        count = int(np.count_nonzero(retained))
+    rows = scratch_vector(count, dtype, memory_limit=memory_limit)
     offset = 0
     for start in range(0, len(retained), 8192):
         block = np.flatnonzero(retained[start:start + 8192]) + start

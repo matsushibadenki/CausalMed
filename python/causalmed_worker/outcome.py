@@ -15,6 +15,10 @@ if 'expression_matrix' not in globals():
     from causalmed_worker.qc import expression_matrix
 
 
+if 'retained_row_index' not in globals():
+    from causalmed_worker.stream_export import retained_row_index
+
+
 def match_feature_space(frame, column, target, row):
     """Match in source order and hash the historical sorted JSON representation."""
     import sqlite3
@@ -195,7 +199,7 @@ def _csr_feature_reader(matrix, column, read_bytes=512 * 1024):
     return read
 
 
-def _csc_feature_reader(matrix, column, kept, read_bytes=512 * 1024):
+def _csc_feature_reader(matrix, column, kept, retained_count, read_bytes=512 * 1024):
     """Read a single backed CSC column once, then serve rows in QC block order."""
     import numpy as np
 
@@ -207,6 +211,7 @@ def _csc_feature_reader(matrix, column, kept, read_bytes=512 * 1024):
     if not 0 <= first <= stop <= len(data):
         raise ValueError('matrix_unavailable')
     step = max(1, read_bytes // (indices.dtype.itemsize + data.dtype.itemsize))
+    dense_bytes = len(kept) * data.dtype.itemsize
 
     def read_rows(left, right):
         rows = indices[left:right]
@@ -214,7 +219,7 @@ def _csc_feature_reader(matrix, column, kept, read_bytes=512 * 1024):
             raise ValueError('matrix_unavailable')
         return rows.astype(np.intp, copy=False)
 
-    if len(kept) * data.dtype.itemsize > read_bytes and stop - first <= step:
+    if dense_bytes > read_bytes and stop - first <= step:
         # A short column stays sparse even if the row axis is very large.
         rows = read_rows(first, stop)
         entries = data[first:stop]
@@ -230,17 +235,33 @@ def _csc_feature_reader(matrix, column, kept, read_bytes=512 * 1024):
 
         return read
 
-    # A long or dense column can be decoded in bounded tiles, including unsorted
-    # indices and duplicates. Only retained rows touch the private backing file.
-    values = scratch_vector(len(kept), data.dtype, memory_limit=read_bytes)
+    # Budget for the index as well as the values. Compact only when it buys a
+    # substantial reduction over a full-axis mapping.
+    compact_bytes = retained_count * (data.dtype.itemsize + np.dtype(np.int64).itemsize)
+    retained_rows = None
+    if dense_bytes > read_bytes and compact_bytes <= dense_bytes // 2:
+        memory_limit = read_bytes if compact_bytes <= read_bytes else 0
+        retained_rows = retained_row_index(kept, count=retained_count, memory_limit=memory_limit)
+        values = scratch_vector(retained_count, data.dtype, memory_limit=memory_limit)
+    else:
+        values = scratch_vector(len(kept), data.dtype, memory_limit=read_bytes)
+
     for left in range(first, stop, step):
         right = min(stop, left + step)
         rows = read_rows(left, right)
         retained = kept[rows]
         if retained.any():
-            np.add.at(values, rows[retained], data[left:right][retained])
+            destinations = rows[retained]
+            if retained_rows is not None:
+                # Match the query dtype so NumPy does not widen the mapped index.
+                destinations = retained_rows.searchsorted(destinations.astype(retained_rows.dtype, copy=False))
+            np.add.at(values, destinations, data[left:right][retained])
 
     def read(start, mask):
+        if retained_rows is not None:
+            first = retained_rows.searchsorted(retained_rows.dtype.type(start))
+            # Callers supply the saved mask's next row block.
+            return values[first:first + np.count_nonzero(mask)]
         return values[start:start + len(mask)][mask]
 
     return read
@@ -268,7 +289,7 @@ def _measure_outcome(data, spec, manifest, obs, expected, selection, row, progre
             raise ValueError('missing_donors')
         read_feature = _csr_feature_reader(matrix, feature_position)
         if read_feature is None:
-            read_feature = _csc_feature_reader(matrix, feature_position, kept)
+            read_feature = _csc_feature_reader(matrix, feature_position, kept, obs['retained'])
         sums, counts = {}, {}
         for start, library_totals in totals_blocks:
             end = start + len(library_totals)
