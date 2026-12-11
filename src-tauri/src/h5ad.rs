@@ -747,8 +747,7 @@ impl Worker {
                 finish(&mut inner, "timed_out", None);
                 break;
             }
-            if exited.is_none() && last_sample.elapsed() >= Duration::from_millis(50) {
-                last_sample = Instant::now();
+            if exited.is_none() {
                 let child = inner.child.as_mut().unwrap();
                 match child.try_wait() {
                     Ok(Some(status)) => {
@@ -766,13 +765,17 @@ impl Worker {
                         }
                         exited = Some(status.success());
                     }
-                    Ok(None) => match resources::sample_child(child) {
-                        Ok(sample) => {
-                            monitor_failures = 0;
-                            inner.snapshot.resources.observe(sample);
+                    Ok(None) if last_sample.elapsed() >= Duration::from_millis(50) => {
+                        last_sample = Instant::now();
+                        match resources::sample_child(child) {
+                            Ok(sample) => {
+                                monitor_failures = 0;
+                                inner.snapshot.resources.observe(sample);
+                            }
+                            Err(_) => monitor_failures += 1,
                         }
-                        Err(_) => monitor_failures += 1,
-                    },
+                    }
+                    Ok(None) => {}
                     Err(_) => failure = Some("worker_failed".into()),
                 }
                 if monitor_failures >= 3 {
@@ -785,6 +788,11 @@ impl Worker {
                 {
                     failure = Some(code.into());
                 }
+            }
+            if let Some(code) = failure.as_deref() {
+                stop_child(&mut inner);
+                finish(&mut inner, "failed", Some(code));
+                break;
             }
             let disconnected = matches!(&message, Err(mpsc::RecvTimeoutError::Disconnected));
             if let Ok(message) = message {
@@ -853,36 +861,6 @@ impl Worker {
                         }
                         _ => failure = Some("worker_protocol_error".into()),
                     },
-                }
-            }
-            if let Some(code) = failure.as_deref() {
-                stop_child(&mut inner);
-                finish(&mut inner, "failed", Some(code));
-                break;
-            }
-            if exited.is_none() {
-                match inner.child.as_mut().unwrap().try_wait() {
-                    Ok(Some(status)) => {
-                        #[cfg(unix)]
-                        {
-                            use std::os::unix::process::ExitStatusExt;
-                            if status.signal() == Some(libc::SIGXCPU) {
-                                failure = Some("worker_cpu_limit".into());
-                            }
-                        }
-                        #[cfg(windows)]
-                        match resources::sample_child(child) {
-                            Ok(sample) => inner.snapshot.resources.observe(sample),
-                            Err(_) => failure = Some("resource_monitor_failed".into()),
-                        }
-                        exited = Some(status.success());
-                    }
-                    Ok(None) => {}
-                    Err(_) => {
-                        stop_child(&mut inner);
-                        finish(&mut inner, "failed", Some("worker_failed"));
-                        break;
-                    }
                 }
             }
             if let Some(code) = failure.as_deref() {
