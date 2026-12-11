@@ -213,3 +213,25 @@ On the expanded axis the previous value mapping occupied 50.28 MiB of logical sc
 .venv/bin/python python/benchmarks/outcome_history_read.py /path/to/stamp-csc.h5ad \
   /path/to/saved-run MALAT1 --baseline-root /path/to/previous-checkout --repeats 5
 ```
+
+### Selective CSC value reads
+
+The worker reads the CSC row indices for each entry window and intersects them with the saved retention mask. A sparse tile yields just the needed value positions. A single consecutive selection uses a slice. Scattered positions use HDF5 point selections in storage order, with up to 4,096 native point descriptors per read. Empty selections require no value read. The worker uses a contiguous slice when retained entries exceed one quarter of a tile or when the coordinate and value buffers would together exceed the size of the slice.
+
+Both the short-column reader and the tiled reader use this selection. Duplicate coordinates retain their original arithmetic order. Regression coverage compares the point, span, dense and empty selections to a contiguous reference on compressed and contiguous HDF5 datasets. The point case spans multiple native batches.
+
+Both histories use the same 205,939-cell CSC H5AD derived from the four real STAMP samples. They inspect the 140,692-entry `MALAT1` column. Minimums of 350 and 450 detected genes retained 15,366 and 434 cells across the four sample groups. Every full report matched the previous worker, and an independent calculation from the original files matched the library totals, retained counts and group means. The benchmark input SHA-256 was verified after the runs.
+
+| Retained cells | Decoded value bytes, before → after | Total decoded matrix bytes, before → after | Whole-worker elapsed, before → after | Peak RSS, before → after | Whole-worker CPU, before → after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 15,366 (7.46%) | 562,768 → 61,464 | 1,125,544 → 624,240 | 12.18 → 17.51 s | 132.4 → 133.3 MiB | 3.18 → 3.35 s |
+| 434 (0.21%) | 562,768 → 1,736 | 1,125,544 → 564,512 | 7.84 → 9.00 s | 135.0 → 134.9 MiB | 3.00 → 3.00 s |
+
+Times and RSS are medians from five alternating fresh workers per version. The elapsed ranges overlap, with higher updated medians for both histories. A separate eight-pair probe timed the 65,536-entry tile containing 12,614 retained values. Median process CPU increased from 2.02 to 3.60 ms for that tile. The largest decoded value read fell from 256 KiB to 16 KiB and 1,392 bytes respectively.
+
+An instrumented HDF5 file-object driver returned 184,071 bytes in 12 calls for the value dataset in each version and history. The selected positions touched the same compressed chunks in this file. This measures bytes requested from the file object, including chunk metadata. The decoded payload measurements above count arrays transferred to Python.
+
+```sh
+.venv/bin/python python/benchmarks/outcome_history_read.py /path/to/stamp-csc.h5ad \
+  /path/to/saved-run MALAT1 --baseline-root /path/to/previous-checkout --repeats 5
+```

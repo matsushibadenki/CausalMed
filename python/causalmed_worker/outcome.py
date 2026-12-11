@@ -199,6 +199,44 @@ def _csr_feature_reader(matrix, column, read_bytes=512 * 1024):
     return read
 
 
+def _read_csc_value_points(data, coordinates):
+    """Read increasing one-dimensional coordinates in storage order."""
+    from contextlib import closing
+
+    import h5py
+    import numpy as np
+
+    values = np.empty(len(coordinates), dtype=data.dtype)
+    with closing(data.id.get_space()) as file_space:
+        # Bound the native HDF5 point descriptors as well as the NumPy buffers.
+        for start in range(0, len(coordinates), 4096):
+            positions = coordinates[start:start + 4096]
+            block = values[start:start + len(positions)]
+            file_space.select_elements(positions.reshape(-1, 1))
+            with closing(h5py.h5s.create_simple(block.shape)) as memory_space:
+                data.id.read(memory_space, file_space, block)
+    return values
+
+
+def _csc_retained_values(data, first, stop, retained):
+    import numpy as np
+
+    count = int(np.count_nonzero(retained))
+    if not count:
+        return np.empty(0, dtype=data.dtype)
+    # For a dense tile the point descriptors can cost more than the slice.
+    width = data.dtype.itemsize
+    length = stop - first
+    if count * 4 > length or count * (width + np.dtype(np.uint64).itemsize) > length * width:
+        return data[first:stop][retained]
+
+    coordinates = np.flatnonzero(retained).astype(np.uint64)
+    coordinates += first
+    if int(coordinates[-1]) - int(coordinates[0]) + 1 == count:
+        return data[int(coordinates[0]):int(coordinates[-1]) + 1]
+    return _read_csc_value_points(data, coordinates)
+
+
 def _csc_feature_reader(matrix, column, kept, retained_count, read_bytes=512 * 1024):
     """Read a single backed CSC column once, then serve rows in QC block order."""
     import numpy as np
@@ -222,7 +260,9 @@ def _csc_feature_reader(matrix, column, kept, retained_count, read_bytes=512 * 1
     if dense_bytes > read_bytes and stop - first <= step:
         # A short column stays sparse even if the row axis is very large.
         rows = read_rows(first, stop)
-        entries = data[first:stop]
+        retained = kept[rows]
+        entries = _csc_retained_values(data, first, stop, retained)
+        rows = rows[retained]
         if np.any(rows[1:] < rows[:-1]):
             order = np.argsort(rows, kind='stable')
             rows, entries = rows[order], entries[order]
@@ -255,7 +295,7 @@ def _csc_feature_reader(matrix, column, kept, retained_count, read_bytes=512 * 1
             if retained_rows is not None:
                 # Match the query dtype so NumPy does not widen the mapped index.
                 destinations = retained_rows.searchsorted(destinations.astype(retained_rows.dtype, copy=False))
-            np.add.at(values, destinations, data[left:right][retained])
+            np.add.at(values, destinations, _csc_retained_values(data, left, right, retained))
 
     def read(start, mask):
         if retained_rows is not None:

@@ -137,6 +137,46 @@ class OutcomeTests(unittest.TestCase):
                                             for start, end, size in reads[key]))
                         self.assertTrue(all(a[1] <= b[0] for a, b in zip(reads[key], reads[key][1:])))
 
+    def test_sparse_csc_value_reads_select_only_retained_positions(self):
+        import h5py
+        from unittest.mock import patch
+        from causalmed_worker.outcome import _csc_retained_values, _read_csc_value_points
+
+        source = np.arange(33000, dtype=np.int32)
+        sparse_mask = np.zeros(32768, dtype=bool)
+        sparse_mask[::5] = True  # spans two native point batches
+        contiguous = np.zeros(32768, dtype=bool)
+        contiguous[102:112] = True
+        dense = np.ones(32768, dtype=bool)
+        dense[0] = False
+        first, stop = 17, 32785
+        with tempfile.TemporaryDirectory() as tmp, h5py.File(Path(tmp) / 'values.h5', 'w') as h5:
+            for compression in (None, 'gzip'):
+                data = h5.create_dataset(str(compression), data=source, compression=compression)
+                old_read = h5py.Dataset.__getitem__
+                for mask in (sparse_mask, contiguous, dense, np.zeros_like(dense)):
+                    with self.subTest(compression=compression, retained=int(mask.sum())):
+                        slices = []
+
+                        def track(dataset, key):
+                            slices.append(key)
+                            return old_read(dataset, key)
+
+                        with (patch.object(h5py.Dataset, '__getitem__', track),
+                              patch('causalmed_worker.outcome._read_csc_value_points',
+                                    wraps=_read_csc_value_points) as points):
+                            actual = _csc_retained_values(data, first, stop, mask)
+                        np.testing.assert_array_equal(actual, source[first:stop][mask])
+                        if mask is sparse_mask:
+                            points.assert_called_once()
+                            np.testing.assert_array_equal(points.call_args.args[1], first + np.flatnonzero(mask))
+                            self.assertEqual(slices, [])
+                        else:
+                            points.assert_not_called()
+                            expected = ([slice(first + 102, first + 112)] if mask is contiguous
+                                        else [slice(first, stop)] if mask is dense else [])
+                            self.assertEqual(slices, expected)
+
     def test_saved_qc_matrix_is_used_for_layers_and_both_raw_layouts(self):
         import h5py
         for layout in ('layer:counts', 'raw', 'raw-dot'):
