@@ -127,6 +127,20 @@ fn validate(record: &DatasetRecord) -> Result<()> {
             return Err(invalid("invalid_dataset"));
         }
     }
+    validate_metadata(o, m)?;
+    if m.reviewed != record.reviewed_at.is_some()
+        || chrono::DateTime::parse_from_rfc3339(&record.created_at).is_err()
+        || chrono::DateTime::parse_from_rfc3339(&record.updated_at).is_err()
+        || record
+            .reviewed_at
+            .as_ref()
+            .is_some_and(|s| chrono::DateTime::parse_from_rfc3339(s).is_err())
+    {
+        return Err(invalid("invalid_dataset"));
+    }
+    Ok(())
+}
+pub(crate) fn validate_metadata(o: &DatasetObservation, m: &DatasetMetadata) -> Result<()> {
     if m.name.trim().is_empty()
         || !text(&m.name, 200)
         || !text(&m.source_url, 2048)
@@ -146,7 +160,7 @@ fn validate(record: &DatasetRecord) -> Result<()> {
         &m.perturbation_column,
         &m.cell_type_column,
     ] {
-        if !column.is_empty() && !names.contains(column) {
+        if !column.is_empty() && !o.annotation_schema.iter().any(|c| c.name == *column) {
             return Err(invalid("invalid_dataset_column"));
         }
     }
@@ -157,16 +171,6 @@ fn validate(record: &DatasetRecord) -> Result<()> {
             || m.citation.trim().is_empty())
     {
         return Err(invalid("dataset_review_incomplete"));
-    }
-    if m.reviewed != record.reviewed_at.is_some()
-        || chrono::DateTime::parse_from_rfc3339(&record.created_at).is_err()
-        || chrono::DateTime::parse_from_rfc3339(&record.updated_at).is_err()
-        || record
-            .reviewed_at
-            .as_ref()
-            .is_some_and(|s| chrono::DateTime::parse_from_rfc3339(s).is_err())
-    {
-        return Err(invalid("invalid_dataset"));
     }
     Ok(())
 }

@@ -31,7 +31,7 @@ export const evaluationText = {
   "invalid_library": "Library counts are invalid",
   "selection_changed": "QC selection missing, archived or changed",
   "file_changed": "Original missing or changed",
-  "donor_reused": "Same donor has repeated source rows",
+  "donor_reused": "A donor contributes more than once within the training controls or the test set",
   "measurement_unreviewed": "Measurement comparability needs review",
   "eligibility_blocked": "Eligibility did not pass",
   "inspection_missing": "Inspect current inputs first",
@@ -42,7 +42,7 @@ export const evaluationText = {
   "outcome_stale": "Inputs changed; inspect again",
   "invalid_outcome_result": "Outcome result failed validation",
   "error": "Operation failed",
-  "current": "Plan unchanged · source integrity checked on execution",
+  "current": "Inputs match · sources rechecked at execution",
   "dirty": "Save changes before execution",
   "model": "M0 · log1p CP10K · v1"
  },
@@ -78,7 +78,7 @@ export const evaluationText = {
   "invalid_library": "総カウントが不正",
   "selection_changed": "QC判定が欠落・ゴミ箱内・変更済み",
   "file_changed": "原本が欠落または変更済み",
-  "donor_reused": "同一ドナーが複数の原本に含まれています",
+  "donor_reused": "学習対照群内または評価群内でドナーが重複しています",
   "measurement_unreviewed": "測定の比較可能性が未確認",
   "eligibility_blocked": "適格性の確認を通過していません",
   "inspection_missing": "現在の入力で先に集計してください",
@@ -89,7 +89,7 @@ export const evaluationText = {
   "outcome_stale": "入力が変わったため再集計してください",
   "invalid_outcome_result": "集計結果の検証に失敗",
   "error": "操作に失敗しました",
-  "current": "計画の変更なし・原本は実行時に照合",
+  "current": "集計入力は一致・原本は実行時に照合",
   "dirty": "変更を保存してから実行してください",
   "model": "M0・log1p CP10K・v1"
  },
@@ -125,7 +125,7 @@ export const evaluationText = {
   "invalid_library": "总计数无效",
   "selection_changed": "QC 判定缺失、已归档或已更改",
   "file_changed": "原始文件缺失或已更改",
-  "donor_reused": "同一供体出现在多个来源",
+  "donor_reused": "同一供体在训练对照组内或测试组内重复出现",
   "measurement_unreviewed": "测量可比性待审核",
   "eligibility_blocked": "资格检查未通过",
   "inspection_missing": "请先汇总当前输入",
@@ -136,7 +136,7 @@ export const evaluationText = {
   "outcome_stale": "输入已更改，请重新汇总",
   "invalid_outcome_result": "汇总结果验证失败",
   "error": "操作失败",
-  "current": "计划未更改 · 执行时核验原始文件",
+  "current": "汇总输入一致 · 执行时核验原始文件",
   "dirty": "请先保存更改再执行",
   "model": "M0 · log1p CP10K · v1"
  }

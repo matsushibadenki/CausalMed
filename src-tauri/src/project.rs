@@ -102,6 +102,9 @@ fn allowed(name: &str) -> bool {
         && ["report.json", "manifest.json", "cells.npz"].contains(&p[2])
 }
 fn read_json(path: &Path) -> Result<Value, String> {
+    read_metadata(path)
+}
+fn read_metadata<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
     if fs::metadata(path).map_err(err)?.len() > MAX_META {
         return Err("invalid_project".into());
     }
@@ -362,8 +365,8 @@ fn archive_ids(folder: &Path) -> Result<HashSet<String>, String> {
     }
 }
 pub fn validate(folder: &Path) -> Result<Document, String> {
-    let doc: Document =
-        serde_json::from_value(read_json(&folder.join("document.json"))?).map_err(err)?;
+    // Preserve the original number tokens for exact donor and score decoding.
+    let doc: Document = read_metadata(&folder.join("document.json"))?;
     let mut store = ResearchStore::in_memory().map_err(err)?;
     store.restore_document(doc.clone(), 0).map_err(err)?;
     let selected = read_json(&folder.join("selected.json"))?;

@@ -248,8 +248,12 @@ pub fn assess(doc: &Document, availability: &BTreeMap<String, (bool, bool)>) -> 
         test_donors: 0,
         overlaps: vec![],
     };
-    let mut train = BTreeSet::new();
-    let mut test = BTreeSet::new();
+    // Count independent donors and flag every contributing source, including
+    // the first one, when a donor would supply multiple means to M0.
+    let mut train = BTreeMap::new();
+    let mut test = BTreeMap::new();
+    let mut reused = BTreeSet::new();
+    let mut all_train = BTreeSet::new();
     let mut train_studies = BTreeSet::new();
     let mut test_studies = BTreeSet::new();
     let mut contexts = BTreeSet::new();
@@ -316,25 +320,11 @@ pub fn assess(doc: &Document, availability: &BTreeMap<String, (bool, bool)>) -> 
                     .any(|d| d.label == m.label && d.retained > 0)
             })
             .collect();
-        let mapped = active
-            .iter()
-            .filter(|m| m.reviewed && !m.canonical_id.is_empty())
-            .count();
-        if mapped != active.len() {
-            issue("donors_unreviewed");
-        }
         if s.partition == "train" {
             ntrain += 1;
             train_studies.insert(&s.study_id);
             contexts.insert(&s.context_id);
             train_perturbations.insert(&s.perturbation_id);
-            if s.is_control {
-                for m in &active {
-                    if m.reviewed && !m.canonical_id.is_empty() {
-                        train.insert(m.canonical_id.clone());
-                    }
-                }
-            }
         }
         if s.partition == "test" {
             ntest += 1;
@@ -344,11 +334,29 @@ pub fn assess(doc: &Document, availability: &BTreeMap<String, (bool, bool)>) -> 
             if s.is_control {
                 issue("test_is_control");
             }
-            for m in &active {
-                if m.reviewed && !m.canonical_id.is_empty() {
-                    test.insert(m.canonical_id.clone());
-                }
+        }
+        let mut mapped = 0;
+        for m in active
+            .iter()
+            .filter(|m| m.reviewed && !m.canonical_id.is_empty())
+        {
+            mapped += 1;
+            let id = &m.canonical_id;
+            if s.partition == "train" {
+                all_train.insert(id);
             }
+            let group = match s.partition.as_str() {
+                "train" if s.is_control => &mut train,
+                "test" => &mut test,
+                _ => continue,
+            };
+            let index = result.cohorts.len();
+            if let Some(previous) = group.insert(id, index) {
+                reused.extend([previous, index]);
+            }
+        }
+        if mapped != active.len() {
+            issue("donors_unreviewed");
         }
         result.cohorts.push(CohortCheck {
             source_sha256: o.source_sha256.clone(),
@@ -357,6 +365,9 @@ pub fn assess(doc: &Document, availability: &BTreeMap<String, (bool, bool)>) -> 
             total: active.len(),
             participating: s.partition != "exclude",
         });
+    }
+    for index in reused {
+        result.cohorts[index].issues.push("donor_reused".into());
     }
     let mut issue = |code: &str| result.issues.push(code.to_owned());
     if ntrain == 0 || ntest == 0 {
@@ -376,25 +387,11 @@ pub fn assess(doc: &Document, availability: &BTreeMap<String, (bool, bool)>) -> 
         issue("context_mismatch");
     }
     // Every training donor, including non-controls, must be disjoint from test donors.
-    let all_train: BTreeSet<_> = doc
-        .cohorts
-        .iter()
-        .filter(|c| c.settings.partition == "train")
-        .flat_map(|c| {
-            c.settings
-                .mappings
-                .iter()
-                .filter(|m| {
-                    m.reviewed
-                        && c.observation
-                            .donors
-                            .iter()
-                            .any(|d| d.label == m.label && d.retained > 0)
-                })
-                .map(|m| m.canonical_id.clone())
-        })
+    result.overlaps = all_train
+        .into_iter()
+        .filter(|id| test.contains_key(id))
+        .cloned()
         .collect();
-    result.overlaps = all_train.intersection(&test).cloned().collect();
     if !result.overlaps.is_empty() {
         issue("donor_overlap");
     }
@@ -529,6 +526,46 @@ pub(crate) mod tests {
             let result = assess(&d, &available());
             assert!(!result.ready);
             assert!(result.issues.contains(&code.into()));
+        }
+    }
+    #[test]
+    fn preflight_flags_all_reused_scoring_sources_and_keeps_split_checks_separate() {
+        let base = store().snapshot();
+        for original in [0, 1] {
+            let mut doc = base.clone();
+            let mut files = available();
+            for name in ["c", "d"] {
+                let mut other = doc.datasets[original].clone();
+                other.observation.sha256 = name.repeat(64);
+                let mut cohort = doc.cohorts[original].clone();
+                cohort.observation.source_sha256 = other.observation.sha256.clone();
+                cohort.observation.qc_id = uuid::Uuid::new_v4().to_string();
+                files.insert(other.observation.sha256.clone(), (true, true));
+                doc.datasets.push(other);
+                doc.cohorts.push(cohort);
+            }
+            validate_cohorts(&doc).unwrap();
+            let report = assess(&doc, &files);
+            assert!(!report.ready);
+            assert_eq!((report.train_donors, report.test_donors), (2, 2));
+            assert!(report.overlaps.is_empty());
+            assert!(report.cohorts[1 - original].issues.is_empty());
+            for i in [original, 2, 3] {
+                assert_eq!(report.cohorts[i].issues, ["donor_reused"]);
+            }
+            doc.cohorts[2].settings.partition = "exclude".into();
+            let extra = &mut doc.cohorts[3];
+            extra.settings.mappings[0].canonical_id = "unused".into();
+            extra.observation.donors[0].retained = 10;
+            extra.observation.donors[1].retained = 0;
+            assert!(assess(&doc, &files).ready);
+            if original == 0 {
+                doc.cohorts[3].settings.is_control = false;
+                doc.cohorts[3].settings.mappings[0].canonical_id = "QA-0-0".into();
+                assert!(assess(&doc, &files).ready);
+                doc.cohorts[3].settings.mappings[0].canonical_id = "QA-1-0".into();
+                assert_eq!(assess(&doc, &files).overlaps, ["QA-1-0"]);
+            }
         }
     }
     #[test]

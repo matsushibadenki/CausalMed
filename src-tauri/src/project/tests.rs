@@ -612,3 +612,31 @@ with np.load(sys.argv[4], allow_pickle=False) as original_qc, np.load(sys.argv[5
         save(stage.path(), Path::new(&destination)).unwrap();
     }
 }
+
+#[test]
+#[ignore = "set CAUSALMED_TEST_PACKAGES to a path list of previously saved public projects"]
+fn historical_packages_preserve_evaluation_audits_on_reopen() {
+    let paths = std::env::var_os("CAUSALMED_TEST_PACKAGES").unwrap();
+    let mut count = 0;
+    for path in std::env::split_paths(&paths) {
+        let root = tempfile::tempdir().unwrap();
+        let before = digest(&path).unwrap();
+        let extracted = unpack(&path, root.path()).unwrap();
+        let doc = validate(extracted.path()).unwrap();
+        let expected = serde_json::to_value(&doc.evaluations).unwrap();
+        let db = extracted.path().join("research.sqlite3");
+        ResearchStore::open(&db)
+            .unwrap()
+            .restore_document(doc, 0)
+            .unwrap();
+        let reopened = ResearchStore::open(db).unwrap().snapshot();
+        assert_eq!(
+            serde_json::to_value(&reopened.evaluations).unwrap(),
+            expected
+        );
+        assert_eq!(digest(&path).unwrap(), before);
+        count += 1;
+        eprintln!("package {count}: {} reports", reopened.evaluations.len());
+    }
+    assert!(count > 0);
+}

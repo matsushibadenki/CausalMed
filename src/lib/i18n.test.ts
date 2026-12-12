@@ -21,6 +21,7 @@ describe('research status language',()=>{
       .toBe(evaluationText[locale].selection_changed);
     expect(errorMessage('resource_setup_failed', locale, 'worker'))
       .toBe(resourceText[locale].resource_setup_failed);
+    expect(errorMessage('donor_reused', locale, 'cohort')).toBe(evaluationText[locale].donor_reused);
     expect(errorMessage('constructor', locale, 'evaluation')).toBe(evaluationText[locale].error);
   });
 });

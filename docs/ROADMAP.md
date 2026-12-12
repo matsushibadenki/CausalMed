@@ -1,6 +1,6 @@
 # CausalMed roadmap
 
-Updated: 2026-12-01. The first research context is IPF. Public PBMC data verifies software behavior; biological and predictive validation remains separate.
+Updated 2026-12-12. IPF is the first research context. Public PBMC datasets exercise software behavior. Biological and predictive validation remain open.
 
 Status notation:
 
@@ -8,6 +8,19 @@ Status notation:
 - 🟠 [Next] High-priority unfinished work.
 - 🔴 [Later] Planned, but not the closest next step.
 - ⭕️ [Pending] Validation cannot currently be performed in the development environment.
+
+## Priority order
+
+1. 🟠 [Next] Make the next action clear when an evaluation is on hold. Group reasons by source and link each to the relevant QC history, donor mapping or measurement review. Verify that opening a historical reason cannot change the current plan, QC selection or project. Test all three languages at 720 px.
+2. 🟠 [Next] Establish a reproducible, independently reviewed study pair. Record the control arms, held-out perturbation, donor identity evidence, measurement comparability and cell-type coverage. Require an independent numerical reference and a restored-project rerun. Keep the score withheld wherever evidence is missing. [Current PBMC evidence](PBMC_STUDY_PAIR.md)
+3. 🟠 [Next] Add opt-in public two-study checks to CI with pinned input hashes. Verify the Windows public-file job and a clean installation before expanding distribution. Keep private research files out of CI.
+4. 🟠 [Next] Profile end-to-end worker time, peak RSS and HDF5 file-driver requests before more CSC tuning. The [last STAMP measurement](QC_READ_MEMORY_VALIDATION.md#selective-csc-value-reads) reduced decoded values but touched the same compressed chunks. Compare any candidate with the existing contiguous and selective paths, including unsorted and duplicate rows.
+5. 🔴 [Later] Extend model scope, AI-assisted drafting and GPU exploration after the baseline workflow is reproducible. Require explicit human review for imported claims and preserve conflicting evidence.
+
+## Evaluation integrity
+
+- 🟢 [Done] Flag repeated retained donor identities across scoring sources during preflight, distinguish cross-partition overlap and bind measurement confirmation to the current inputs.
+- 🟢 [Done] Replay inspection links, reasons, counts and scores during restore. Preserve floating-point donor means across JSON storage. [Audit checks](REAL_OUTCOME_VALIDATION.md#evaluation-history-integrity)
 
 ## Research workspace foundation
 
@@ -38,7 +51,7 @@ Status notation:
 - 🟢 [Done] Public Kang 2018 native UI: mapping `replicate` to 8 donors; 24,562 retained / 111 exclusion candidates. Missing mitochondrial features shown as partial QC.
 - 🟢 [Done] English README documenting the project's purpose, scientific distinctions, operation, architecture, and current limits. Validation records live under `docs/`.
 
-## Priority order
+## Delivered milestones
 
 1. 🟢 [Done] Stream retained H5AD matrices instead of materializing the complete subset: immediate memory benefit for the existing workflow, verified below.
 2. 🟢 [Done] Project-scoped dataset registry: SHA-256 identity, editable provenance/version/license attestation, bounded annotation schemas, explicit column roles, source-specific indexed QC history counts/filtering, persistence and portable restore. Verified with Kang/PBMC and 10,000 histories.
@@ -48,10 +61,8 @@ Status notation:
 6. 🟢 [Done] Per-project worker budgets, live sampled RSS/CPU meters, kernel CPU fallback, numerical-library thread requests, explicit stop reasons and safe retry; real Kang import/export and native UI verified.
 7. 🟢 [Done] Bundle pinned Python/dependencies for Apple-silicon macOS 14+, isolated execution without development fallback, full build inventory/audit, relocated-app real-H5AD ingestion/QC/export and resource-stop/retry verification.
 8. 🟢 [Done] Multi-value cohort selection with searchable counted checkboxes, frozen OR/AND rules, compatible historical digests, portable restore and mixed-annotation eligibility abstention.
-9. 🟠 [Next] Reduce remaining annotation memory and verify signed/notarized clean-machine distribution and additional runtime targets.
-10. 🔴 [Later] Multivariate evaluation after validated dataset/donor/perturbation mappings; encryption and full GPU exploration remain subsequent increments.
 
-## Closest next increments
+## Research workflow and evidence
 
 - 🟢 [Done] Dataset provenance/annotation registry stored in Rust-owned Document (128 sources / 4 MiB). User attestation is distinct from biological validation. Exact-SHA QC filters preserve the selected result; normal/trash counts update on organization changes. Old documents load an empty registry. See [registry validation](DATASET_REGISTRY_VALIDATION.md).
 - 🟢 [Done] Explicit common donor identities, evidence, draft/review states and study/context/perturbation semantics; no automatic label merging. Conservative preflight checks complete QC, provenance, exact census, missing/independent donors, study/donor/perturbation separation, source/artifact SHA-256 and stale metadata. Portable restoration validates cohort-to-QC references. See [donor alignment validation](DONOR_ALIGNMENT_VALIDATION.md).
@@ -59,6 +70,7 @@ Status notation:
 - 🟢 [Done] Scalar count outcome normalization, exact feature-ID alignment, donor charts and guarded real-H5AD M0 execution with saved/reselected input snapshots, stale-review rejection, restore/relink and project isolation. See [real-outcome validation](REAL_OUTCOME_VALIDATION.md).
 - 🟢 [Done] Multi-value exact annotation filters: explicit selection, search/select-all/clear, original-source counts, OR within roles and AND with parent QC, immutable canonical lists, legacy digest preservation, donor lineage and conservative mixed adoption. Public Kang 12,859-cell export, restore/relink/re-export and project isolation verified. See [multi-value validation](MULTI_VALUE_COHORT_VALIDATION.md).
 - 🟢 [Done] Add an aggregate-QC research CLI for Gemini, OpenAI and loopback model servers, and a read-only stdio MCP connection for Codex and the standalone Google Antigravity App. [Setup](RESEARCH_CONNECTIONS.md).
+- 🟢 [Done] Test the research bridge offline with simulated OpenAI, Gemini and loopback replies. Verify the QC field allowlist, saved QC provenance, unvalidated note labels and read-only MCP arguments.
 - 🟢 [Done] Reuse desktop QC history exports in the research CLI and MCP through manifest-only snapshot generation, with analysis ID and archive manifest digest.
 - 🟢 [Done] Publish a short first-H5AD workflow in English, Japanese and Simplified Chinese, with reproducible public-data software checks. [Quickstart](QUICKSTART.md)
 - 🟢 [Done] Prefill editable, checksum-pinned source and annotation roles for Kang 2018 and the 20k Heart Cell Atlas on first registration. User edits and review state survive repeat registration. [Two-study evaluation recipe](QUICKSTART.md#two-study-donor-evaluation)
@@ -76,6 +88,9 @@ Status notation:
 - 🔴 [Later] Expand to multi-gene outcomes and uncertainty estimates after the reproducible scalar evaluation workflow.
 - 🔴 [Later] Add an opt-in AI hypothesis draft with source excerpts, an intervention and a falsification criterion. Store model provenance, keep unreviewed suggestions out of checked evidence, and require researcher approval. Use identifiable evaluation evidence before presenting a calibrated confidence estimate.
 - 🔴 [Later] Add read-only exploration of recorded relationships in the native renderer. Run causal discovery, counterfactual visualization and collaboration as separate milestones with explicit assumptions and validation.
+
+## Project portability and QC history
+
 - 🟢 [Done] Save per-cell retained/excluded decisions, overlapping rule flags, metrics, donor IDs and source-row identities with checksummed QC manifests.
 - 🟢 [Done] Export complete QC results as ZIP and retained rows as a new H5AD, including conditions and donor mapping. Preserve original data, reject existing destinations, and publish only after successful worker verification.
 - 🟢 [Done] QC history list, condition/result comparison, exact cell-decision transitions, persistent reselection and export from past runs, verified with public Kang H5AD.
@@ -85,9 +100,12 @@ Status notation:
 - 🟢 [Done] Search, combined filters, stable sorting and bounded pagination for project/QC lists; comparison choices persist across pages, with project-scoped queries and real-H5AD isolation checks.
 - 🟢 [Done] Project-local persistent SQLite/FTS5 search indexes, incremental new-history reconciliation, indexed catalog queries, scope isolation and rebuild after portable restore; validated with public H5AD and 10,000 on-disk histories.
 - 🟢 [Done] Reversible local project/QC trash and restore, selected-result cleanup, scoped live/trash indexes, restart persistence and restored-result H5AD export; validated with public data and 10,000 histories.
-- 🟠 [Next] Encrypted packages and future package schema migrations.
+- 🔴 [Later] Encrypted packages with an explicit migration and recovery policy.
 - 🟢 [Done] Schema-2 project packages include normal/trash QC histories, classification timestamps, conditions and donor mappings; new-owner tombstones, selected-state validation, schema-1 reading and two-generation 10,000-history verification.
 - 🟢 [Done] Page-spanning project/QC multiple selection, bulk trash/restore with complete preflight, explicit per-item outcomes, scoped selection reset and interruption-safe index invalidation; validated with real H5AD and 1,000-item batches over 10,000 histories.
+
+## H5AD export and memory
+
 - 🟢 [Done] Stream dense/CSR/CSC retained H5AD matrices, layers, raw, embeddings and cell-pair matrices in bounded numeric blocks; preserve annotations/provenance, with legacy format compatibility and real/public plus memory-probe validation.
 - 🟢 [Done] Reuse HDF5 dataset handles in sparse export so adjacent segments share decompressed chunks. The public Kang 2018 cohort export and project restore integration test passed in 32.13 seconds on macOS with the existing worker timeout.
 - 🟢 [Done] Batch small sparse export writes in a buffer capped at 256 KiB and accounted for in the block budget. Keep sparse pointers in source order across buffered and direct writes.
@@ -125,6 +143,9 @@ Status notation:
 - 🟢 [Done] Map decoded QC NPZ members from temporary disk storage, validate row identity and retention in blocks, and aggregate expression QC with packed reasons, block histograms and an exact disk-backed median. Read and export previous NumPy archives. [Validation](QC_READ_MEMORY_VALIDATION.md).
 - 🟢 [Done] Compare saved selections from the same H5AD directly from compressed QC histories, with bounded cell-ID reads and no temporary array files. Preserve archive checks, original row order, legacy Unicode encodings and all four transition counts. Verified offline comparison after project restore and retained H5AD export after checksum relinking. [Measurements and reproduction](QC_READ_MEMORY_VALIDATION.md#same-source-qc-history-comparison)
 - 🟢 [Done] Stream saved per-cell QC results directly from NPZ members to a ZIP64-capable TSV export. Validate row identity, retention and archive integrity while writing. Historical exports work with disconnected sources and preserve the manifest and TSV contents. [Verification and measurements](QC_READ_MEMORY_VALIDATION.md#per-cell-qc-table-export)
+
+## Single-feature observations
+
 - 🟢 [Done] Match saved cell IDs in source order during single-feature donor observations, validate every archive member, and release each cohort's mapped columns before inspecting the next input. [Public-data verification](QC_READ_MEMORY_VALIDATION.md#single-feature-donor-observations)
 - 🟢 [Done] Read archived donor names once and encode them against the captured donor census during scalar inspection. Preserve the existing donor aggregation order and check historical HDF5 category references on every row. [Validation](QC_READ_MEMORY_VALIDATION.md#compact-donor-codes)
 - 🟢 [Done] Stream saved library totals alongside expression rows during scalar outcome inspection. Verify the full member even when inspection stops early, and keep small retained masks and donor-code vectors in memory. [Validation](QC_READ_MEMORY_VALIDATION.md#streamed-library-totals)
@@ -132,7 +153,10 @@ Status notation:
 - 🟢 [Done] Decode a single backed CSC feature once in bounded entry windows and reuse the decoded values across QC row groups. Preserve the original arithmetic for duplicate coordinates and the donor aggregation order. [Validation](QC_READ_MEMORY_VALIDATION.md#single-feature-csc-reads)
 - 🟢 [Done] Store single-feature CSC values by retained row when a full-axis vector would spill and the compact index and values use at most half the dense storage estimate. Preserve source order, duplicate arithmetic and the column read budget. [Validation](QC_READ_MEMORY_VALIDATION.md#retained-only-csc-projection)
 - 🟢 [Done] Read only retained CSC values in sparse tiles using bounded HDF5 point selections or a single retained span. Use contiguous reads in dense tiles and preserve the original coordinate order. [Validation](QC_READ_MEMORY_VALIDATION.md#selective-csc-value-reads)
-- 🟠 [Next] Profile the CSC row-index reads that remain after selective value reads. Evaluate how much can be skipped for ordered columns while preserving compatibility with unsorted and duplicate rows.
+- 🔴 [Later] If profiling identifies a bottleneck, investigate the CSC row-index reads that remain after selective value reads. Evaluate how much can be skipped for ordered columns while preserving compatibility with unsorted and duplicate rows.
+
+## Backed QC and annotation memory
+
 - 🟢 [Done] Spill large per-cell expression QC vectors to temporary mappings, reduce CSC totals in row blocks, and build compact disk-backed H5AD export row indices. Preserve historical QC and cohort provenance. [Validation](QC_VECTOR_EXPORT_VALIDATION.md).
 - 🟢 [Done] Decode backed CSC blocks against occupied rows, stream oversized sorted single columns, and generate cohort donor metadata only for selected output blocks. [Validation](CSC_COHORT_MEMORY_VALIDATION.md).
 - 🟢 [Done] Decode oversized backed CSC blocks with multiple columns, unsorted indices or duplicates through disk-backed ordering and bounded CSR tiles. Preserve duplicate arithmetic and the QC artifact format. [Validation](OVERSIZED_CSC_VALIDATION.md).
@@ -150,7 +174,7 @@ Status notation:
 - 🟢 [Done] Measure saved QC cell ID width during streamed duplicate checks for modern and legacy string indices. Preserve exact duplicate counting and the existing NPZ schema. Public Kang 2018 returned the same duplicate count and Unicode width, and combined duplicate and width validation fell from 54.9 to 33.0 ms in a fresh-process comparison.
 - 🟢 [Done] Reuse the codes seen during categorical cell ID duplicate checks to measure saved Unicode width for plain text dictionaries. Decode referenced labels in bounded batches and account for the missing code. Also measure numeric and nullable scalar index width during their streamed duplicate check. A modern H5AD copy of public Kang 2018 with a categorical cell index had identical duplicate counts, QC and NPZ arrays, including dtypes. Duplicate and width preparation fell from 98.7 to 22.6 ms, and exported cell IDs, expression values and donor annotations matched the original rows for all 24,562 retained cells.
 - 🟢 [Done] Reuse the categorical cell ID duplicate scan for saved Unicode width with numeric and nullable category dictionaries. Match the previous pandas representation for referenced values and missing codes, including missing-only projection blocks. A public Kang 2018 copy with a nullable integer categorical index matched prior QC, duplicate counts and all saved NPZ arrays and dtypes. Duplicate and width preparation fell from 54.8 to 9.9 ms. A second copy with a missing cell ID code also matched the prior NPZ, with preparation falling from 89.4 to 24.2 ms. The export retained 24,562 cells with identical selected expression values and donor annotations. Categorical index verification uses the saved Unicode dtype to avoid NumPy's inferred float conversion for integer IDs mixed with missing codes.
-- 🟠 [Next] Investigate an upstream-compatible way to avoid HDF5’s full-label conversion allocation during a single VLEN read. The HDF5 2.0.0 converter sizes a separate internal buffer by the label length. The local single-label comparison found no repeatable gain from reducing the metadata cache from 1 MiB to 256 KiB (three-run medians 114.81 and 114.52 MiB total peak RSS). Reproduce with `PYTHONPATH=python python python/benchmarks/category_single_label_memory.py`. [HDF5 2.0.0 converter](https://raw.githubusercontent.com/HDFGroup/hdf5/2.0.0/src/H5Tconv_vlen.c).
+- 🔴 [Later] Investigate an upstream-compatible way to avoid HDF5’s full-label conversion allocation during a single VLEN read. The HDF5 2.0.0 converter sizes a separate internal buffer by the label length. The local single-label comparison found no repeatable gain from reducing the metadata cache from 1 MiB to 256 KiB (three-run medians 114.81 and 114.52 MiB total peak RSS). Reproduce with `PYTHONPATH=python python python/benchmarks/category_single_label_memory.py`. [HDF5 2.0.0 converter](https://raw.githubusercontent.com/HDFGroup/hdf5/2.0.0/src/H5Tconv_vlen.c).
 - 🟢 [Done] Request a 4 KiB HDF5 transfer conversion buffer for a single borrowed text value. In three fresh processes reading one 6 MiB label without retries, median total peak RSS was 110.41 MiB before and 109.88 MiB after. The HDF5 VLEN converter still allocates a label-sized internal buffer. Smaller metadata-cache targets and free-list collection showed no reliable benefit in the local probe. [HDF5 converter](https://raw.githubusercontent.com/HDFGroup/hdf5/develop/src/H5Tconv_vlen.c).
 - 🟢 [Done] Probe VLEN dictionary labels before batching, reduce subsequent batch sizes after a budget failure, and configure a 64 KiB HDF5 conversion buffer target for borrowed text reads. Three fresh-process runs with two 6 MiB labels and a forced digest match gave median total peak RSS of 135.81 MiB before and 135.36 MiB after. The first single-label native payload remains subject to the worker memory limits.
 - 🟢 [Done] Temporarily cap the HDF5 metadata cache configuration at 1 MiB during VLEN category dictionary validation and restore the original settings on success or failure. In three fresh-process runs with two 6 MiB labels and a forced digest match, median total peak RSS fell from 141.62 to 135.86 MiB. HDF5 internal buffers remain subject to worker resource limits.
@@ -170,6 +194,9 @@ Status notation:
 - 🟢 [Done] Transfer variable-length metadata attributes without Python decoding and project variable-length leaves inside HDF5 array members under the shared tile budget. [Validation](HDF5_VLEN_ATTRIBUTE_ARRAY_VALIDATION.md).
 - 🟢 [Done] Reduce HDF5 metadata cache usage during native VLEN attribute transfer and tile compound datasets with isolated reference fields. [Validation](HDF5_REFERENCE_CACHE_VALIDATION.md).
 - 🟢 [Done] Pack padded compound attribute staging records and tile datasets whose nested fields mix reference tokens and variable-length payloads. Preserve attribute datatypes and existing HDF5 reference tokens. [Validation](HDF5_MIXED_NATIVE_COPY_VALIDATION.md).
+
+## Worker supervision, distribution and UI
+
 - 🟢 [Done] Apply per-worker kernel address-space limits to whole-value VLEN attributes and compatibility copies. Check the OS-reported peak RSS before publishing and retain committed work on failure. [Validation](WORKER_MEMORY_LIMIT_VALIDATION.md).
 - 🟢 [Done] Verify Linux ARM64 worker address-space limits with public H5AD data, including native and compatibility allocation failures, preservation of committed artifacts, and exact QC and export parity after portable restore. Both 10,000-history regressions completed on macOS. [Validation](WORKER_MEMORY_LIMIT_VALIDATION.md).
 - ⭕️ [Pending] Validate Windows accounting and budget enforcement with real H5AD on a Windows host. Portable worker packaging for additional targets remains pending.
@@ -184,13 +211,13 @@ Status notation:
 - 🟢 [Done] Implement Windows child-process working-set, peak and CPU accounting with Win32. Apply the supervisor's sampled budgets and recheck accounting at process exit before publishing results.
 - 🟢 [Done] Add a Windows Server 2025 CI job for Win32 accounting and supervised CPU/memory stop and retry. [Workflow](../.github/workflows/checks.yml).
 - 🟢 [Done] Add a manual Windows CI option for checksum-pinned public Kang 2018 QC, resource stops, restart and historical export. Resolve native VLEN symbols from the HDF5 DLL already loaded by the installed h5py wheel on Windows.
-- ⭕️ [Pending] Confirm the first hosted Windows CI and opt-in H5AD run.
+- 🟢 [Done] Hosted Windows accounting, budget-stop and retry tests passed alongside macOS checks. The optional public H5AD step was skipped on this push. [CI run](https://github.com/matsushibadenki/CausalMed/actions/runs/48897386973)
 - 🟢 [Done] Discover the standard Windows development virtual environment from Tauri and use it for the opt-in Windows H5AD workflow.
-- 🟠 [Next] Additional runtime packages and distribution validation.
+- 🔴 [Later] Package additional targets after validating the release process.
 - 🟢 [Done] Use independent Tauri WebviewWindows for the main workspace, floating inspector and native wgpu preview. The Rust workspace remains the shared source of state.
 - 🔴 [Later] Full GPU graph layout, labels, pan/zoom, picking, and docking integration. Add Rust/wgpu cell-embedding views linked to annotation/QC selection.
 - 🔴 [Later] Future package schema migrations and optional inclusion of original source datasets.
-- 🟠 [Next] Native narrow-window and keyboard QA, native drag-docking regression coverage, and additional panels.
+- 🔴 [Later] Expand keyboard and drag-docking regression coverage to additional panels.
 
 ## Subsequent research and expansion
 
@@ -200,10 +227,10 @@ Status notation:
 - 🔴 [Later] Advanced causal models only after credible M0/M1 evidence, OOD evaluation, and ablations.
 - 🔴 [Later] Cloud execution if needed: XServer VPS Cloud core with independently deployed workers communicating over HTTPS/job queues.
 
-## Validation awaiting another environment
+## Native and independent validation
 
 - ⭕️ [Pending] Independent biological and prospective laboratory validation.
-- ⭕️ [Pending] Windows/Linux native rendering, window behavior, worker lifecycle and resource monitoring. Linux resource code is unvalidated here; unsupported platforms withhold worker execution.
+- ⭕️ [Pending] Windows and Linux native rendering, docking and window behavior. Linux ARM64 worker limits and project restoration were verified separately in [Debian](WORKER_MEMORY_LIMIT_VALIDATION.md#linux-verification).
 - 🟢 [Done] Multi-value cohort native selection/export, restart persistence and EN/JA/简体中文 display, including final 1,024-pixel compact layout.
 - 🟢 [Done] Keep cohort value search separate from form submission, expose selection counts and empty search results, and wrap cohort actions in narrow layouts.
 - 🟢 [Done] Verify the Japanese cohort form in a 720-pixel macOS window. With public Kang data, keyboard search showed the empty state, Enter in the search field kept the draft, and Tab and Space selected CD8 T cells and stim and saved the definition. The saved definition was present after restart.

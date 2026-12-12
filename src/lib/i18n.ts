@@ -97,7 +97,7 @@ type ErrorDictionary = Record<Locale, Readonly<Record<string, string>>>;
 const errorScopes = {
   evaluation: { dictionaries: [resourceText, evaluationText, cohortText, datasetText, exportText], fallback: evaluationText },
   definition: { dictionaries: [resourceText, definitionText, cohortText, datasetText, exportText], fallback: definitionText },
-  cohort: { dictionaries: [cohortText, datasetText], fallback: cohortText },
+  cohort: { dictionaries: [cohortText, datasetText, evaluationText], fallback: cohortText },
   worker: { dictionaries: [resourceText, datasetText], fallback: resourceText },
 } satisfies Record<string, { dictionaries: ErrorDictionary[]; fallback: ErrorDictionary }>;
 

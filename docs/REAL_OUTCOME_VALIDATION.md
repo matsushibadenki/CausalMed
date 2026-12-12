@@ -89,3 +89,26 @@ Run the optional retained-export comparison from the repository root after setti
 PYTHONPATH=python:python/tests .venv/bin/python -m unittest \
   test_stream_export.StreamExportTests.test_public_heart_dataframe_references_and_retained_export
 ```
+
+## Evaluation history integrity
+
+Reviewed on 2026-12-12. The desktop preflight now flags every source where the same active, reviewed common donor would supply multiple means within the training controls or within the test set. A separate overlap check includes non-control training arms. Excluded cohorts and labels with zero retained cells contribute no means.
+
+Rust replays each decision from the preceding inspections and the historical preflight. An inspection saved later cannot justify an earlier score or replace the explanation for an earlier abstention. Scored records also have their study design checked against frozen metadata and donor mappings. A later change to the live registry leaves those records intact. New executions still require a fresh source and QC check.
+
+| Check | Verification |
+| --- | --- |
+| Fractional values | A synthetic sequence of 16 four-donor scenarios reproduced rejection of a valid score after ordinary JSON decoding. Reading the original numeric tokens for the donor means, control mean and MAE restored exact equality in every scenario. The JSON schema and the QC manifest reader stay unchanged. |
+| Invalid history | Changed reasons, references to future inspections, missing preflight, inconsistent donor counts and an overlapping study with recalculated context hashes were rejected. Failed restores left the active revision unchanged. |
+| Public H5AD | The bundled worker passed the Kang, Kang/Heart, two-arm PBMC and four-arm PBMC integration tests. The two-study check reproduced the eight Kang and fourteen Heart donor summaries after restore and reconnection, with the same abstention reasons. |
+| Older packages | Seven existing public-data packages reopened in separate temporary SQLite stores with identical evaluation histories and unchanged package SHA-256. Two contained PBMC observations and abstentions. Five contained other QC and annotation workflows. |
+| Editor | A Chromium test with simulated Tauri replies exercised Japanese and Simplified Chinese at 720 × 900 and English at 1360 × 900. After a revision change or evidence edit, the old confirmation cleared. A new confirmation and save used the updated revision. No page errors or console warnings were observed. This check covers the React controls. The Rust integrations exercise persistence separately. |
+
+The historical package test accepts an OS path list of local copies. It extracts each package into a temporary directory and checks the input digest again after reopening. On macOS, two examples from the [PBMC recipes](PBMC_STUDY_PAIR.md) can be checked with the following command.
+
+```sh
+export CAUSALMED_TEST_PACKAGES="/path/to/PBMC-study-review.causalmed:/path/to/PBMC-paired-controls.causalmed"
+cargo test --locked -p causalmed --lib historical_packages_preserve_evaluation_audits_on_reopen -- --ignored --nocapture
+```
+
+The saved preflight describes the original run. Replay checks internal consistency and cannot establish who reviewed the inputs or whether a disconnected file still exists. The scored path remains verified on synthetic data only.

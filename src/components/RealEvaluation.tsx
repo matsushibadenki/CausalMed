@@ -5,6 +5,7 @@ import { BarChart3, Check, Play, Save, Square } from 'lucide-react';
 import { refresh } from '../lib/bridge';
 import { cancelH5ad, refreshH5ad, useH5ad, workerActive } from '../lib/h5ad';
 import { h5adText } from '../lib/h5adI18n';
+import { evaluationReview, type ContextDigest, type ReviewChoice } from '../lib/evaluationReview';
 import { evaluationText } from '../lib/evaluationI18n';
 import { cohortText } from '../lib/cohortI18n';
 import type { ResearchDocument } from '../lib/types';
@@ -16,12 +17,43 @@ export function RealEvaluation({document}:{document:ResearchDocument}) {
 }
 function EvaluationEditor({document}:{document:ResearchDocument}) {
  const job=useH5ad(), locale=document.workspace.locale, t=evaluationText[locale], ct=cohortText[locale];
- const plan=document.evaluationPlan, planKey=JSON.stringify(plan);
- const [draft,setDraft]=useState(plan),[reviewed,setReviewed]=useState(!!plan.reviewedFor),[busy,setBusy]=useState(''),[error,setError]=useState(''),[timeout,setTimeoutSeconds]=useState(120),[selected,setSelected]=useState(''),[source,setSource]=useState(''),[signature,setSignature]=useState('');
- useEffect(()=>{setDraft(plan);setReviewed(!!plan.reviewedFor);},[planKey]);
- useEffect(()=>{let live=true;setSignature('');if(isTauri())void invoke<string>('evaluation_context_sha',{projectKey:job.projectKey}).then(s=>{if(live)setSignature(s);}).catch(()=>{});return()=>{live=false;};},[document.revision,job.projectKey,job.status]);
- const dirty=JSON.stringify(draft)!==JSON.stringify(plan)||reviewed!==!!plan.reviewedFor;
- const active=workerActive(job.status), disabled=!!busy||active||!isTauri();
+ const plan = document.evaluationPlan;
+ const [draft, setDraft] = useState(plan);
+ const [busy, setBusy] = useState('');
+ const [error, setError] = useState('');
+ const [timeout, setTimeoutSeconds] = useState(120);
+ const [selected, setSelected] = useState('');
+ const [source, setSource] = useState('');
+ const [choice, setChoice] = useState<ReviewChoice>();
+ const [digest, setDigest] = useState<ContextDigest>();
+ const revision = document.revision;
+ useEffect(() => {
+   setDraft(plan);
+   setChoice(undefined);
+ }, [plan.spec.featureId, plan.spec.featureColumn, plan.measurementEvidence, plan.reviewedFor]);
+ useEffect(() => {
+   let live = true;
+   if (isTauri() && plan.spec.featureId) {
+     void invoke<string>('evaluation_context_sha', { projectKey: job.projectKey })
+       .then(sha => { if (live) setDigest({ revision, sha }); })
+       .catch(() => { if (live) setDigest(undefined); });
+   }
+   return () => { live = false; };
+ }, [revision, job.projectKey, job.status, plan.spec.featureId]);
+ const { signature, reviewed, dirty } = evaluationReview(plan, draft, revision, digest, choice);
+ function setReviewed(checked: boolean) {
+   setChoice({ revision, checked });
+ }
+ function editPlan(next: typeof plan) {
+   setReviewed(false);
+   setDraft(next);
+ }
+ const active = workerActive(job.status);
+ const disabled = !!busy || active || !isTauri();
+ const historyFull = document.evaluations.length >= 8;
+ const canRun = !disabled && !dirty && !!plan.spec.featureId && !historyFull;
+ const canSave = !disabled && dirty && !!draft.spec.featureId.trim() &&
+   !!draft.spec.featureColumn.trim() && (!reviewed || !!draft.measurementEvidence.trim());
  const reports=[...document.evaluations].reverse(), report=reports.find(r=>r.id===selected)??reports[0];
  const inspection=report?.kind==='inspection'?report:reports.find(r=>r.id===report?.inspectionId);
  const rows=inspection?.outcome?.inputs??[], row=rows.find(r=>r.sourceSha256===source)??rows.find(r=>r.donors.length>0)??rows[0], input=report?.context.inputs.find(i=>i.sourceSha256===row?.sourceSha256);
@@ -30,19 +62,35 @@ function EvaluationEditor({document}:{document:ResearchDocument}) {
  }
  return <section className="dataset-registry real-evaluation"><header><BarChart3 size={18}/><h2>{t.title}</h2><Info text={t.help}/><span>{t.model}</span></header>
  {report?<div className="evaluation-decision">
- <div className="evaluation-snapshot"><span>{t.saved} · {report.context.spec.featureId}</span><span>{signature&&signature===report.contextSha256?t.current:t.stale}</span></div>
+ <div className="evaluation-snapshot"><span>{t.saved} · {report.context.spec.featureId}</span>{signature?<span>{signature===report.contextSha256?t.current:t.stale}</span>:null}</div>
  {report.kind==='baseline'?<div className={`evaluation-score ${report.abstained ? "evaluation-abstained" : ""}`}><strong>{report.abstained?t.abstained:`${t.baseline}: ${report.mae?.toFixed(4)}`}</strong>{report.controlMean!==null?<span>M0 = {report.controlMean.toFixed(4)} · {ct.trainDonors}: {report.trainDonors} · {ct.testDonors}: {report.testDonors}</span>:null}</div>:null}
  {report.reasons.length?<ul className="evaluation-reasons">{report.reasons.map((r,i)=><li key={i}>{errorMessage(r.code, locale, 'evaluation')}{r.sourceSha256?<small> · {report.context.inputs.find(s=>s.sourceSha256===r.sourceSha256)?.sourceName||r.sourceSha256.slice(0,8)}</small>:null}</li>)}</ul>:null}
  </div>:null}
- <form className="evaluation-form" onSubmit={e=>{e.preventDefault();void action('set_evaluation_plan',{spec:draft.spec,evidence:draft.measurementEvidence,reviewed});}}>
- <label>{t.feature}<input aria-label={t.feature} value={draft.spec.featureId} maxLength={200} disabled={disabled} placeholder="ISG15" onChange={e=>{setReviewed(false);setDraft({...draft,spec:{...draft.spec,featureId:e.target.value}});}}/></label>
- <label>{t.column}<input aria-label={t.column} value={draft.spec.featureColumn} maxLength={200} disabled={disabled} onChange={e=>{setReviewed(false);setDraft({...draft,spec:{...draft.spec,featureColumn:e.target.value}});}}/></label>
- <label className="evaluation-evidence">{t.evidence}<input value={draft.measurementEvidence} maxLength={2000} disabled={disabled} onChange={e=>setDraft({...draft,measurementEvidence:e.target.value})}/></label>
- <label className="evaluation-review"><input type="checkbox" checked={reviewed} disabled={disabled} onChange={e=>setReviewed(e.target.checked)}/>{t.review}{plan.reviewedFor===signature&&signature?<Check size={14}/>:null}</label>
- <button className="button" disabled={disabled||!draft.spec.featureId.trim()||!draft.spec.featureColumn.trim()||reviewed&&!draft.measurementEvidence.trim()}><Save size={14}/>{t.save}</button>
+ <form className="evaluation-form" onSubmit={event => {
+   event.preventDefault();
+   if (canSave) void action('set_evaluation_plan', { spec: draft.spec, evidence: draft.measurementEvidence, reviewed });
+ }}>
+   <label>{t.feature}
+     <input aria-label={t.feature} value={draft.spec.featureId} maxLength={200} disabled={disabled} placeholder="ISG15"
+       onChange={e => editPlan({ ...draft, spec: { ...draft.spec, featureId: e.target.value } })}/>
+   </label>
+   <label>{t.column}
+     <input aria-label={t.column} value={draft.spec.featureColumn} maxLength={200} disabled={disabled}
+       onChange={e => editPlan({ ...draft, spec: { ...draft.spec, featureColumn: e.target.value } })}/>
+   </label>
+   <label className="evaluation-evidence">{t.evidence}
+     <input value={draft.measurementEvidence} maxLength={2000} disabled={disabled}
+       onChange={e => editPlan({ ...draft, measurementEvidence: e.target.value })}/>
+   </label>
+   <label className="evaluation-review">
+     <input type="checkbox" checked={reviewed} disabled={disabled} onChange={e => setReviewed(e.target.checked)}/>
+     {t.review}{reviewed && !dirty ? <Check size={14}/> : null}
+   </label>
+   <button className="button" disabled={!canSave}><Save size={14}/>{t.save}</button>
  </form>
  {dirty?<small>{t.dirty}</small>:null}
- <div className="evaluation-actions"><select aria-label={t.timeout} value={timeout} disabled={disabled} onChange={e=>setTimeoutSeconds(Number(e.target.value))}>{[1,30,120,600,3600].map(v=><option key={v} value={v}>{v} s</option>)}</select><button className="button" disabled={disabled||dirty||!plan.spec.featureId||document.evaluations.length>=8} onClick={()=>void action('inspect_real_outcome',{timeoutSeconds:timeout})}><BarChart3 size={14}/>{t.inspect}</button><button className="button primary" disabled={disabled||dirty||!plan.spec.featureId||document.evaluations.length>=8} onClick={()=>void action('run_real_baseline')}><Play size={14}/>{busy==='run_real_baseline'?t.checking:t.run}</button></div>
+ {historyFull?<small role="status">{t.evaluation_history_full}</small>:null}
+ <div className="evaluation-actions"><select aria-label={t.timeout} value={timeout} disabled={disabled} onChange={e=>setTimeoutSeconds(Number(e.target.value))}>{[1,30,120,600,3600].map(v=><option key={v} value={v}>{v} s</option>)}</select><button className="button" disabled={!canRun} onClick={()=>void action('inspect_real_outcome',{timeoutSeconds:timeout})}><BarChart3 size={14}/>{t.inspect}</button><button className="button primary" disabled={!canRun} onClick={()=>void action('run_real_baseline')}><Play size={14}/>{busy==='run_real_baseline'?t.checking:t.run}</button></div>
  {active&&job.operation==='inspect_outcome'?<div className="definition-progress" role="status"><span>{t.working} {job.percent}%</span><progress value={job.percent} max={100}/><IconButton label={t.cancel} disabled={job.status==='cancelling'} onClick={()=>void cancelH5ad().catch(e=>setError(String(e)))}><Square size={13}/></IconButton></div>:null}
  {job.operation==='inspect_outcome'&&(job.status==='cancelled'||job.status==='timed_out')?<p role="status">{h5adText[locale][job.status]}</p>:null}
  {error?<p role="alert">{errorMessage(error, locale, 'evaluation')}</p>:null}{job.operation==='inspect_outcome'&&job.error?<p role="alert">{errorMessage(job.error, locale, 'evaluation')}</p>:null}

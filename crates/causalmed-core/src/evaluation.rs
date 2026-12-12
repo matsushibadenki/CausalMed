@@ -51,6 +51,7 @@ pub struct EvaluationContext {
 pub struct DonorOutcome {
     pub label: String,
     pub cells: u64,
+    #[serde(deserialize_with = "exact_mean")]
     pub mean: f64,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -80,7 +81,7 @@ pub enum EvaluationKind {
     Inspection,
     Baseline,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EvaluationReason {
     pub code: String,
@@ -101,11 +102,33 @@ pub struct EvaluationRecord {
     pub reviewed_for: Option<String>,
     pub abstained: bool,
     pub reasons: Vec<EvaluationReason>,
+    #[serde(default, deserialize_with = "exact_metric")]
     pub control_mean: Option<f64>,
+    #[serde(default, deserialize_with = "exact_metric")]
     pub mae: Option<f64>,
     pub train_donors: usize,
     pub test_donors: usize,
 }
+// Score replay needs the exact f64 stored in JSON. Changing the parser for
+// the entire workspace would also change historical QC manifest comparisons.
+fn exact_metric<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> std::result::Result<Option<f64>, D::Error> {
+    Option::<Box<serde_json::value::RawValue>>::deserialize(de)?
+        .map(|raw| {
+            raw.get()
+                .parse::<f64>()
+                .ok()
+                .filter(|n| n.is_finite())
+                .ok_or_else(|| serde::de::Error::custom("invalid_outcome_result"))
+        })
+        .transpose()
+}
+
+fn exact_mean<'de, D: serde::Deserializer<'de>>(de: D) -> std::result::Result<f64, D::Error> {
+    exact_metric(de)?.ok_or_else(|| serde::de::Error::custom("invalid_outcome_result"))
+}
+
 fn sha(s: &str) -> bool {
     s.len() == 64
         && s.bytes()
@@ -166,6 +189,8 @@ fn validate_context(ctx: &EvaluationContext) -> Result<()> {
         if !sha(&input.source_sha256)
             || !ids.insert(&input.source_sha256)
             || !text(&input.source_name, 200)
+            || input.metadata.name != input.source_name
+            || input.cohort.settings.partition == "exclude"
             || input.source_sha256 != input.cohort.observation.source_sha256
             || input.cohort.observation.donors.len() > 30
             || input.cohort.settings.mappings.len() > 30
@@ -339,6 +364,153 @@ fn calculate(
     let mae = test.values().map(|v| (v - prediction).abs()).sum::<f64>() / test.len() as f64;
     (issues, Some((prediction, mae, train.len(), test.len())))
 }
+fn inspection_reasons(outcome: &OutcomeResult) -> Vec<EvaluationReason> {
+    outcome
+        .inputs
+        .iter()
+        .flat_map(|s| {
+            s.issues
+                .iter()
+                .map(|code| reason(code, Some(s.source_sha256.clone())))
+        })
+        .collect::<Vec<_>>()
+}
+
+struct Decision {
+    inspection_id: Option<String>,
+    reasons: Vec<EvaluationReason>,
+    control_mean: Option<f64>,
+    mae: Option<f64>,
+    train_donors: usize,
+    test_donors: usize,
+}
+
+// Execution and replay use the same rules. Only inspections already in the
+// history at the time of this decision can supply its observations.
+fn decide(
+    ctx: &EvaluationContext,
+    signature: &str,
+    reviewed_for: Option<&str>,
+    eligibility: &Eligibility,
+    history: &[EvaluationRecord],
+) -> Result<Decision> {
+    let mut sources = BTreeSet::new();
+    if chrono::DateTime::parse_from_rfc3339(&eligibility.checked_at).is_err()
+        || eligibility
+            .cohorts
+            .iter()
+            .any(|c| !sources.insert(&c.source_sha256))
+        || eligibility
+            .cohorts
+            .iter()
+            .filter(|c| c.participating)
+            .count()
+            != ctx.inputs.len()
+        || ctx.inputs.iter().any(|input| {
+            !eligibility
+                .cohorts
+                .iter()
+                .any(|c| c.participating && c.source_sha256 == input.source_sha256)
+        })
+    {
+        return Err(invalid("invalid_outcome_result"));
+    }
+    let inspection = history
+        .iter()
+        .rev()
+        .find(|r| r.kind == EvaluationKind::Inspection && r.context_sha256 == signature);
+    let mut reasons = vec![];
+    if !eligibility.ready
+        || !eligibility.issues.is_empty()
+        || eligibility
+            .cohorts
+            .iter()
+            .any(|c| c.participating && !c.issues.is_empty())
+    {
+        reasons.push(reason("eligibility_blocked", None));
+        for code in &eligibility.issues {
+            reasons.push(reason(code, None));
+        }
+        for c in &eligibility.cohorts {
+            if c.participating {
+                for code in &c.issues {
+                    reasons.push(reason(code, Some(c.source_sha256.clone())));
+                }
+            }
+        }
+    }
+    if reviewed_for != Some(signature) {
+        reasons.push(reason("measurement_unreviewed", None));
+    }
+    let mut values = None;
+    if let Some(inspection) = inspection {
+        let (issues, score) = calculate(
+            ctx,
+            inspection
+                .outcome
+                .as_ref()
+                .ok_or_else(|| invalid("invalid_outcome_result"))?,
+        );
+        reasons.extend(issues);
+        if reasons.is_empty() {
+            values = score;
+        }
+    } else {
+        reasons.push(reason("inspection_missing", None));
+    }
+    let mut seen = BTreeSet::new();
+    reasons.retain(|r| seen.insert((r.code.clone(), r.source_sha256.clone())));
+    let (control_mean, mae, train_donors, test_donors) =
+        values.map_or((None, None, 0, 0), |(a, b, c, d)| (Some(a), Some(b), c, d));
+    Ok(Decision {
+        inspection_id: inspection.map(|i| i.id.clone()),
+        reasons,
+        control_mean,
+        mae,
+        train_donors,
+        test_donors,
+    })
+}
+
+// Recheck the design behind a saved score against its frozen metadata and
+// mappings. Historical file availability is a receipt, never a live check.
+fn validate_scored_design(
+    doc: &Document,
+    ctx: &EvaluationContext,
+    saved: &Eligibility,
+) -> Result<()> {
+    let mut frozen = Document::default();
+    let mut available = BTreeMap::new();
+    for input in &ctx.inputs {
+        let mut source = doc
+            .datasets
+            .iter()
+            .find(|d| d.observation.sha256 == input.source_sha256)
+            .ok_or_else(|| invalid("invalid_outcome_result"))?
+            .clone();
+        crate::datasets::validate_metadata(&source.observation, &input.metadata)?;
+        source.metadata = input.metadata.clone();
+        frozen.datasets.push(source);
+        frozen.cohorts.push(input.cohort.clone());
+        available.insert(input.source_sha256.clone(), (true, true));
+    }
+    crate::cohorts::validate_cohorts(&frozen)?;
+    let expected = crate::cohorts::assess(&frozen, &available);
+    if !expected.ready
+        || !saved.overlaps.is_empty()
+        || expected.train_donors != saved.train_donors
+        || expected.test_donors != saved.test_donors
+        || expected.cohorts.iter().any(|e| {
+            !saved.cohorts.iter().any(|c| {
+                c.source_sha256 == e.source_sha256 && c.total == e.total && c.mapped == e.mapped
+            })
+        })
+    {
+        return Err(invalid("invalid_outcome_result"));
+    }
+    Ok(())
+}
+
 pub(crate) fn validate(doc: &Document) -> Result<()> {
     let p = &doc.evaluation_plan;
     if !spec_valid(&p.spec, true)
@@ -353,7 +525,7 @@ pub(crate) fn validate(doc: &Document) -> Result<()> {
         return Err(invalid("evaluation_history_full"));
     }
     let mut ids = BTreeSet::new();
-    for r in &doc.evaluations {
+    for (index, r) in doc.evaluations.iter().enumerate() {
         validate_context(&r.context)?;
         if uuid::Uuid::parse_str(&r.id).is_err()
             || !ids.insert(&r.id)
@@ -364,7 +536,9 @@ pub(crate) fn validate(doc: &Document) -> Result<()> {
                 .iter()
                 .any(|s| !text(&s.code, 80) || s.source_sha256.as_ref().is_some_and(|s| !sha(s)))
             || !text(&r.measurement_evidence, 2000)
-            || r.reviewed_for.as_ref().is_some_and(|s| !sha(s))
+            || r.reviewed_for
+                .as_ref()
+                .is_some_and(|s| !sha(s) || r.measurement_evidence.trim().is_empty())
         {
             return Err(invalid("invalid_outcome_result"));
         }
@@ -375,7 +549,12 @@ pub(crate) fn validate(doc: &Document) -> Result<()> {
                     .as_ref()
                     .ok_or_else(|| invalid("invalid_outcome_result"))?;
                 validate_outcome(&r.context, out)?;
-                if r.abstained != out.inputs.iter().any(|i| !i.issues.is_empty())
+                if r.reasons != inspection_reasons(out)
+                    || r.abstained == r.reasons.is_empty()
+                    || r.train_donors != 0
+                    || r.test_donors != 0
+                    || !r.measurement_evidence.is_empty()
+                    || r.reviewed_for.is_some()
                     || r.control_mean.is_some()
                     || r.mae.is_some()
                     || r.eligibility.is_some()
@@ -385,49 +564,30 @@ pub(crate) fn validate(doc: &Document) -> Result<()> {
                 }
             }
             EvaluationKind::Baseline => {
-                if r.outcome.is_some() {
+                let eligibility = r
+                    .eligibility
+                    .as_ref()
+                    .ok_or_else(|| invalid("invalid_outcome_result"))?;
+                let expected = decide(
+                    &r.context,
+                    &r.context_sha256,
+                    r.reviewed_for.as_deref(),
+                    eligibility,
+                    &doc.evaluations[..index],
+                )?;
+                if r.outcome.is_some()
+                    || r.inspection_id != expected.inspection_id
+                    || r.abstained != expected.control_mean.is_none()
+                    || r.reasons != expected.reasons
+                    || r.control_mean != expected.control_mean
+                    || r.mae != expected.mae
+                    || r.train_donors != expected.train_donors
+                    || r.test_donors != expected.test_donors
+                {
                     return Err(invalid("invalid_outcome_result"));
                 }
-                if r.abstained {
-                    if r.mae.is_some() || r.control_mean.is_some() || r.reasons.is_empty() {
-                        return Err(invalid("invalid_outcome_result"));
-                    }
-                } else {
-                    let inspection = doc
-                        .evaluations
-                        .iter()
-                        .find(|i| {
-                            Some(&i.id) == r.inspection_id.as_ref()
-                                && i.kind == EvaluationKind::Inspection
-                                && i.context_sha256 == r.context_sha256
-                        })
-                        .ok_or_else(|| invalid("inspection_missing"))?;
-                    let (_, score) = calculate(
-                        &r.context,
-                        inspection
-                            .outcome
-                            .as_ref()
-                            .ok_or_else(|| invalid("inspection_missing"))?,
-                    );
-                    let (mean, mae, ntrain, ntest) =
-                        score.ok_or_else(|| invalid("invalid_outcome_result"))?;
-                    if r.reviewed_for.as_deref() != Some(&r.context_sha256)
-                        || r.measurement_evidence.trim().is_empty()
-                        || r.eligibility.as_ref().is_none_or(|e| {
-                            !e.ready
-                                || !e.issues.is_empty()
-                                || e.cohorts
-                                    .iter()
-                                    .any(|c| c.participating && !c.issues.is_empty())
-                        })
-                        || !r.reasons.is_empty()
-                        || r.control_mean != Some(mean)
-                        || r.mae != Some(mae)
-                        || r.train_donors != ntrain
-                        || r.test_donors != ntest
-                    {
-                        return Err(invalid("invalid_outcome_result"));
-                    }
+                if !r.abstained {
+                    validate_scored_design(doc, &r.context, eligibility)?;
                 }
             }
         }
@@ -474,15 +634,7 @@ impl ResearchStore {
             return Err(invalid("outcome_stale"));
         }
         validate_outcome(&ctx, &outcome)?;
-        let reasons = outcome
-            .inputs
-            .iter()
-            .flat_map(|s| {
-                s.issues
-                    .iter()
-                    .map(|code| reason(code, Some(s.source_sha256.clone())))
-            })
-            .collect::<Vec<_>>();
+        let reasons = inspection_reasons(&outcome);
         let record = EvaluationRecord {
             id: uuid::Uuid::new_v4().to_string(),
             created_at: chrono::Utc::now().to_rfc3339(),
@@ -512,71 +664,30 @@ impl ResearchStore {
         }
         let ctx = context(&doc)?;
         let signature = context_sha(&ctx);
-        let mut reasons = vec![];
-        if !eligibility.ready
-            || !eligibility.issues.is_empty()
-            || eligibility
-                .cohorts
-                .iter()
-                .any(|c| c.participating && !c.issues.is_empty())
-        {
-            reasons.push(reason("eligibility_blocked", None));
-            for code in &eligibility.issues {
-                reasons.push(reason(code, None));
-            }
-            for c in &eligibility.cohorts {
-                if c.participating {
-                    for code in &c.issues {
-                        reasons.push(reason(code, Some(c.source_sha256.clone())));
-                    }
-                }
-            }
-        }
-        if doc.evaluation_plan.reviewed_for.as_deref() != Some(&signature) {
-            reasons.push(reason("measurement_unreviewed", None));
-        }
-        let inspection = doc
-            .evaluations
-            .iter()
-            .rev()
-            .find(|r| r.kind == EvaluationKind::Inspection && r.context_sha256 == signature);
-        let mut values = None;
-        if let Some(inspection) = inspection {
-            let (issues, score) = calculate(
-                &ctx,
-                inspection
-                    .outcome
-                    .as_ref()
-                    .ok_or_else(|| invalid("invalid_outcome_result"))?,
-            );
-            reasons.extend(issues);
-            if reasons.is_empty() {
-                values = score;
-            }
-        } else {
-            reasons.push(reason("inspection_missing", None));
-        }
-        let mut seen = BTreeSet::new();
-        reasons.retain(|r| seen.insert((r.code.clone(), r.source_sha256.clone())));
-        let (control_mean, mae, ntrain, ntest) =
-            values.map_or((None, None, 0, 0), |(a, b, c, d)| (Some(a), Some(b), c, d));
+        let decision = decide(
+            &ctx,
+            &signature,
+            doc.evaluation_plan.reviewed_for.as_deref(),
+            &eligibility,
+            &doc.evaluations,
+        )?;
         let record = EvaluationRecord {
             id: uuid::Uuid::new_v4().to_string(),
             created_at: chrono::Utc::now().to_rfc3339(),
             kind: EvaluationKind::Baseline,
             context_sha256: signature,
             context: ctx,
-            inspection_id: inspection.map(|i| i.id.clone()),
+            inspection_id: decision.inspection_id,
             outcome: None,
             eligibility: Some(eligibility),
             measurement_evidence: doc.evaluation_plan.measurement_evidence.clone(),
             reviewed_for: doc.evaluation_plan.reviewed_for.clone(),
-            abstained: values.is_none(),
-            reasons,
-            control_mean,
-            mae,
-            train_donors: ntrain,
-            test_donors: ntest,
+            abstained: decision.control_mean.is_none(),
+            reasons: decision.reasons,
+            control_mean: decision.control_mean,
+            mae: decision.mae,
+            train_donors: decision.train_donors,
+            test_donors: decision.test_donors,
         };
         doc.evaluations.push(record);
         validate(&doc)?;
@@ -667,6 +778,110 @@ mod tests {
             .evaluations
             .is_empty());
     }
+    #[test]
+    fn fractional_donor_means_and_scores_survive_json_round_trip() {
+        for offset in 0..16 {
+            let mut store = setup();
+            let ctx = context(&store.snapshot()).unwrap();
+            let mut out = output(&ctx);
+            for (j, donor) in out
+                .inputs
+                .iter_mut()
+                .flat_map(|s| &mut s.donors)
+                .enumerate()
+            {
+                donor.mean = ((offset + j + 1) as f64 / 97.0 * 10000.0).ln_1p();
+            }
+            store.record_outcome(ctx, out).unwrap();
+            let doc = store.run_real_baseline(eligibility(&store)).unwrap();
+            let bytes = serde_json::to_vec(&doc).unwrap();
+            let decoded: Document = serde_json::from_slice(&bytes).unwrap();
+            validate(&decoded).unwrap();
+            assert_eq!(
+                serde_json::to_value(&decoded.evaluations).unwrap(),
+                serde_json::to_value(&doc.evaluations).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn historical_abstention_uses_the_previous_matching_inspection_and_preserves_reasons() {
+        let mut s = setup();
+        let ctx = context(&s.snapshot()).unwrap();
+        s.run_real_baseline(eligibility(&s)).unwrap();
+        let mut blocked = output(&ctx);
+        blocked.inputs[0].issues.push("invalid_expression".into());
+        blocked.inputs[0].donors.clear();
+        s.record_outcome(ctx.clone(), blocked).unwrap();
+        s.run_real_baseline(eligibility(&s)).unwrap();
+        let valid = s.record_outcome(ctx.clone(), output(&ctx)).unwrap();
+        let mut restored = ResearchStore::in_memory().unwrap();
+        let revision = restored
+            .restore_document(valid.clone(), 0)
+            .unwrap()
+            .revision;
+        for change in 0..7 {
+            let mut doc = valid.clone();
+            let records = &mut doc.evaluations;
+            match change {
+                0 => records[1].reasons.clear(),
+                1 => records[2].reasons[0].code = "invalid_library".into(),
+                2 => records[2].inspection_id = Some(records[3].id.clone()),
+                3 => records[2].eligibility = None,
+                4 => records[2].test_donors = 1,
+                5 => records[2].eligibility.as_mut().unwrap().cohorts.clear(),
+                _ => records[0].inspection_id = Some(records[1].id.clone()),
+            }
+            assert!(restored.restore_document(doc, 0).is_err());
+            assert_eq!(restored.snapshot().revision, revision);
+        }
+    }
+
+    #[test]
+    fn score_requires_a_matching_preflight_and_historical_review() {
+        let mut s = setup();
+        let ctx = context(&s.snapshot()).unwrap();
+        let doc = s.record_outcome(ctx.clone(), output(&ctx)).unwrap();
+        for change in 0..4 {
+            let mut check = eligibility(&s);
+            match change {
+                0 => check.cohorts[0].participating = false,
+                1 => check.cohorts[1].mapped = 0,
+                2 => check.overlaps.push("QA-0-0".into()),
+                _ => check.train_donors = 100,
+            }
+            assert!(s.run_real_baseline(check).is_err());
+            assert_eq!(s.snapshot().revision, doc.revision);
+        }
+        let scored = s.run_real_baseline(eligibility(&s)).unwrap();
+        let sha = &scored.datasets[0].observation.sha256;
+        let mut meta = scored.datasets[0].metadata.clone();
+        meta.reviewed = false;
+        let updated = s.update_dataset(sha, meta, scored.revision).unwrap();
+        let mut restored = ResearchStore::in_memory().unwrap();
+        restored.restore_document(updated, 0).unwrap();
+        let held = restored.run_real_baseline(eligibility(&restored)).unwrap();
+        assert_eq!(held.evaluations[1].mae, Some(2.0));
+        assert!(held.evaluations[2]
+            .reasons
+            .iter()
+            .any(|r| r.code == "measurement_unreviewed"));
+
+        // Even a self-consistent hash and unchanged arithmetic cannot make a
+        // design with both arms from the same study eligible.
+        let mut invalid = scored;
+        for r in &mut invalid.evaluations {
+            r.context.inputs[1].cohort.settings.study_id = "QA study 0".into();
+            r.context_sha256 = context_sha(&r.context);
+            if let Some(out) = &mut r.outcome {
+                out.context_sha256 = r.context_sha256.clone();
+            } else {
+                r.reviewed_for = Some(r.context_sha256.clone());
+            }
+        }
+        assert!(restored.restore_document(invalid, 0).is_err());
+    }
+
     #[test]
     fn disconnected_sources_keep_their_own_reasons_without_spurious_mismatches() {
         let mut store = setup();
